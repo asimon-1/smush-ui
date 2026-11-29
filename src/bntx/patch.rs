@@ -16,8 +16,8 @@ use super::{
     creation::build_texture,
     decode_texture,
     fs::{
-        manifest_sidecar_path, read_regular_file, sidecar_stem, validate_bundle_root,
-        write_bntx_atomic,
+        hash_bytes, manifest_sidecar_path, read_regular_file, replace_texture_from_png,
+        sidecar_stem, validate_bundle_root, write_bntx_atomic,
     },
     read_png, supports_image_format, validation, write_png,
 };
@@ -51,7 +51,16 @@ pub enum BntxUpsertEntry {
         info: TextureInfo,
         mip_offsets: Vec<u64>,
         user_data: Vec<UserData>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<PngPreview>,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PngPreview {
+    pub source: String,
+    pub hash: String,
 }
 
 impl BntxUpsertEntry {
@@ -78,6 +87,7 @@ pub enum PatchSourceFormat {
     Bin,
     #[default]
     Png,
+    PngPreview,
 }
 
 #[derive(Debug, Default)]
@@ -171,12 +181,31 @@ pub fn create_bntx_patch(
             }
             let source = format!("textures/{stem}.bin");
             sidecars.push((source.clone(), texture.image_data.clone()));
+            let preview = if source_format == PatchSourceFormat::PngPreview
+                && supports_image_format(texture.info.format)
+            {
+                decode_texture(texture, 0, ChannelMode::Resolved)
+                    .ok()
+                    .and_then(|image| write_png(&image).ok())
+                    .map(|png| {
+                        let preview_source = format!("textures/{stem}.png");
+                        let preview = PngPreview {
+                            source: preview_source.clone(),
+                            hash: hash_bytes(&png),
+                        };
+                        sidecars.push((preview_source, png));
+                        preview
+                    })
+            } else {
+                None
+            };
             manifest.upsert.push(BntxUpsertEntry::Bin {
                 name: texture.name.clone(),
                 source,
                 info: texture.info.clone(),
                 mip_offsets: texture.mip_offsets.clone(),
                 user_data: texture.user_data.clone(),
+                preview,
             });
         }
     }
@@ -280,6 +309,7 @@ fn png_source(base: &Bntx, texture: &Texture) -> Option<(Vec<u8>, Option<Texture
         if candidate.info == texture.info
             && candidate.user_data == texture.user_data
             && candidate.mip_offsets == texture.mip_offsets
+            && candidate.image_data == texture.image_data
         {
             return Some((write_png(&image).ok()?, profile));
         }
@@ -427,6 +457,14 @@ pub(crate) fn apply_bntx_patch(original: &Bntx, patch_directory: &Path) -> io::R
         {
             return Err(invalid_data(format!("{context}: like and format conflict")));
         }
+        if let BntxUpsertEntry::Bin {
+            preview: Some(preview),
+            ..
+        } = entry
+        {
+            manifest_sidecar_path(&preview.source, "png")
+                .map_err(|error| invalid_data(format!("{context}: {error}")))?;
+        }
     }
     for (index, entry) in manifest.remove.iter().enumerate() {
         let context = format!(
@@ -478,14 +516,30 @@ pub(crate) fn apply_bntx_patch(original: &Bntx, patch_directory: &Path) -> io::R
                 info,
                 mip_offsets,
                 user_data,
+                preview,
                 ..
-            } => Texture {
-                name: name.to_owned(),
-                info: info.clone(),
-                mip_offsets: mip_offsets.clone(),
-                user_data: user_data.clone(),
-                image_data: bytes,
-            },
+            } => {
+                let mut texture = Texture {
+                    name: name.to_owned(),
+                    info: info.clone(),
+                    mip_offsets: mip_offsets.clone(),
+                    user_data: user_data.clone(),
+                    image_data: bytes,
+                };
+                if let Some(preview) = preview {
+                    let relative = manifest_sidecar_path(&preview.source, "png")
+                        .map_err(|error| invalid_data(format!("{context}: {error}")))?;
+                    let preview_path = patch_directory.join(relative);
+                    let png = read_regular_file(&preview_path, "BNTX patch PNG preview").map_err(
+                        |error| io::Error::new(error.kind(), format!("{context}: {error}")),
+                    )?;
+                    if hash_bytes(&png) != preview.hash {
+                        replace_texture_from_png(&mut texture, &png, ChannelMode::Resolved)
+                            .map_err(|error| invalid_data(format!("{context}: {error}")))?;
+                    }
+                }
+                texture
+            }
         };
         validation::validate_texture(&texture)
             .map_err(|error| invalid_data(format!("{context}: {error}")))?;

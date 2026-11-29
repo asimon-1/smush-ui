@@ -25,7 +25,7 @@ use smush_ui::{
         inspect_bntx,
         patch::{PatchSourceFormat, create_bntx_patch, patch_bntx_file},
     },
-    patch::{PatchArcOptions, patch_archive},
+    patch::{CreateArcPatchOptions, PatchArcOptions, create_arc_patch_with_options, patch_archive},
     sarc::{
         SarcArchive,
         fs::{insert_file, pack_from_directory, unpack_to_directory, write_archive_atomic},
@@ -36,7 +36,7 @@ use smush_ui::{
 #[derive(Parser)]
 #[command(
     about = "Edit Nintendo Switch UI layouts and archives",
-    after_help = "Command tree:\n  bflyt\n    to-json\n    from-json\n  bflan\n    to-json\n    from-json\n  arc\n    unpack\n    pack\n    add-file\n    patch\n    list\n    diff\n  bntx\n    unpack\n    pack\n    add-texture\n    patch\n    create-patch\n    create\n    list\n    diff\n\nRun 'smush-ui <FILETYPE> --help' for required arguments, or 'smush-ui <FILETYPE> <COMMAND> --help' for options and examples."
+    after_help = "Command tree:\n  bflyt\n    to-json\n    from-json\n  bflan\n    to-json\n    from-json\n  arc\n    unpack\n    pack\n    add-file\n    patch\n    create-patch\n    list\n    diff\n  bntx\n    unpack\n    pack\n    add-texture\n    patch\n    create-patch\n    create\n    list\n    diff\n\nRun 'smush-ui <FILETYPE> --help' for required arguments, or 'smush-ui <FILETYPE> <COMMAND> --help' for options and examples."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -63,7 +63,7 @@ enum Command {
     },
     /// Read and write SARC archives.
     #[command(
-        after_help = "Required arguments:\n  unpack <INPUT> <OUTPUT_DIRECTORY>\n  pack <INPUT_DIRECTORY> <OUTPUT>\n  add-file <INPUT> <SOURCE_FILE> <ARCHIVE_PATH> <OUTPUT>\n  patch <INPUT> <MANIFEST> <OUTPUT>\n  list <INPUT>\n  diff <BEFORE> <AFTER>\n\nRun 'smush-ui arc <COMMAND> --help' for options and examples."
+        after_help = "Required arguments:\n  unpack <INPUT> <OUTPUT_DIRECTORY>\n  pack <INPUT_DIRECTORY> <OUTPUT>\n  add-file <INPUT> <SOURCE_FILE> <ARCHIVE_PATH> <OUTPUT>\n  patch <INPUT> <MANIFEST> <OUTPUT>\n  create-patch <BASE> <MODIFIED> <PATCH_DIRECTORY>\n  list <INPUT>\n  diff <BEFORE> <AFTER>\n\nRun 'smush-ui arc <COMMAND> --help' for options and examples."
     )]
     Arc {
         #[command(subcommand)]
@@ -134,6 +134,24 @@ enum ArcCommand {
         input: PathBuf,
         manifest: PathBuf,
         output: PathBuf,
+    },
+    /// Generate a patch directory from two SARC archives.
+    #[command(
+        after_help = "Example:\n  smush-ui arc create-patch original.arc modified.arc delta --expand-bflyt --expand-bflan --expand-bntx\n\nBFLYT and BFLAN expansion accepts JSON when parsed fields survive a round trip, even if rebuilt bytes differ. BNTX expansion writes a full bundle with editable PNG previews and original texture data; unchanged previews keep the original texture data. Apply with 'smush-ui arc patch original.arc delta/patch.json rebuilt.arc'."
+    )]
+    CreatePatch {
+        base: PathBuf,
+        modified: PathBuf,
+        patch_directory: PathBuf,
+        /// Use JSON for BFLYT entries with stable parsed fields even if rebuilt bytes differ.
+        #[arg(long)]
+        expand_bflyt: bool,
+        /// Use JSON for BFLAN entries with stable parsed fields even if rebuilt bytes differ.
+        #[arg(long)]
+        expand_bflan: bool,
+        /// Add PNG previews for changed BNTX textures, or unpack added BNTX files.
+        #[arg(long)]
+        expand_bntx: bool,
     },
     /// List files stored in a SARC archive.
     #[command(after_help = "Example:\n  smush-ui arc list archive.arc --format json")]
@@ -421,6 +439,28 @@ fn run() -> Result<RunOutcome, Box<dyn std::error::Error>> {
             } => {
                 patch_archive(&input, &manifest, &output, PatchArcOptions)
                     .map_err(|error| paths_error("patch SARC archive", &input, &output, error))?;
+            }
+            ArcCommand::CreatePatch {
+                base,
+                modified,
+                patch_directory,
+                expand_bflyt,
+                expand_bflan,
+                expand_bntx,
+            } => {
+                create_arc_patch_with_options(
+                    &base,
+                    &modified,
+                    &patch_directory,
+                    CreateArcPatchOptions {
+                        expand_bflyt,
+                        expand_bflan,
+                        expand_bntx,
+                    },
+                )
+                .map_err(|error| {
+                    paths_error("create SARC patch", &base, &patch_directory, error)
+                })?;
             }
             ArcCommand::List { input, format } => {
                 let bytes = fs::read(&input)

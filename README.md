@@ -100,6 +100,7 @@ Commands that write files print nothing on success. The list and diff commands p
 | `arc pack` | `smush-ui.exe arc pack archive-files rebuilt.arc` | Build an archive from a directory. |
 | `arc add-file` | `smush-ui.exe arc add-file archive.arc asset.bin assets/asset.bin updated.arc` | Insert a file at an archive path. |
 | `arc patch` | `smush-ui.exe arc patch archive.arc patch.json updated.arc` | Apply an archive patch manifest. |
+| `arc create-patch` | `smush-ui.exe arc create-patch original.arc modified.arc delta` | Generate an archive patch directory. |
 | `arc list` | `smush-ui.exe arc list archive.arc` | List archive entries. |
 | `arc diff` | `smush-ui.exe arc diff original.arc modified.arc` | Compare archive entries. |
 | `bntx unpack` | `smush-ui.exe bntx unpack textures.bntx texture-bundle` | Extract a texture bundle. |
@@ -165,6 +166,23 @@ Apply several archive edits from a JSON or JSONC manifest:
 cargo run -- arc patch archive.arc patch.json updated.arc
 ```
 
+Generate a patch from two archives, then apply it:
+
+```sh
+cargo run -- arc create-patch original.arc modified.arc delta
+cargo run -- arc patch original.arc delta/patch.json rebuilt.arc
+```
+
+The generated directory contains `patch.json` and editable sources for BFLYT, BFLAN, and BNTX entries. Changed BNTX entries use texture patches. New BNTX entries use bundles. Other entries use exact binary payloads.
+
+Generated source paths follow archive paths under `files/`. For example, `anim/info_training_category_02.bflan` becomes `files/anim/info_training_category_02.bflan.json`. Binary sources keep their archive filename, and BNTX patch or bundle sources use directories such as `files/timg/__Combined.bntx/`.
+
+By default, BFLYT and BFLAN JSON sources must reproduce the modified bytes exactly. BNTX texture patches preserve modeled texture content, but the rebuilt container may use different padding or string-pool ordering. Other entries use binary payloads. The command cannot represent changes to hash-only entries or archive header fields.
+
+Use `--expand-bflyt` to also write editable JSON for BFLYT entries whose parsed fields round trip but whose binary bytes do not. Applying those JSON sources can change unmodeled padding or layout bytes. Entries that cannot be parsed or whose parsed fields change on write remain binary sources.
+
+Use `--expand-bflan` for the same semantic JSON expansion of BFLAN entries. Use `--expand-bntx` to add PNG previews and raw texture data for changed textures in existing BNTX files. Unchanged textures stay in the base archive and do not appear in the patch. Added BNTX files use full bundles. An unchanged PNG keeps its original compressed texture data; editing a PNG re-encodes that texture. Formats without PNG support remain raw-only. Rebuilding a BNTX can change container layout bytes.
+
 For example, a `patch.json` beside `asset.bin` can insert that file:
 
 ```json
@@ -176,7 +194,7 @@ For example, a `patch.json` beside `asset.bin` can insert that file:
 }
 ```
 
-Source paths are relative to the manifest. `upsert` also accepts `bflyt-json`, `bflan-json`, and `bntx-bundle`
+Source paths are relative to the manifest. `upsert` also accepts `bflyt-json`, `bflan-json`, `bntx-bundle`, and `bntx-png-bundle`
 sources. Use `remove` to delete an entry or `patch` to apply a BNTX patch directory to an entry.
 
 Inspect an archive without extracting it, or compare two archives by entry identity and SHA-256:

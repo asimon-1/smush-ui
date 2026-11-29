@@ -163,12 +163,10 @@ pub fn read_bundle(directory: impl AsRef<Path>, options: PackOptions) -> io::Res
             image_data,
         };
         if options.from_png {
-            validate_texture_profile(&texture.info).map_err(|error| {
-                invalid_data(format!(
-                    "cannot encode PNG for texture {:?}: {error}",
-                    entry.name
-                ))
-            })?;
+            if entry.preview_hash.is_none() && !supports_image_format(texture.info.format) {
+                textures.push(texture);
+                continue;
+            }
             let preview_path = directory.join(preview_path);
             let png = read_regular_file(&preview_path, "PNG texture sidecar")?;
             let current_hash = hash_bytes(&png);
@@ -176,28 +174,8 @@ pub fn read_bundle(directory: impl AsRef<Path>, options: PackOptions) -> io::Res
                 textures.push(texture);
                 continue;
             }
-            let image = read_png(&png).map_err(|error| {
-                invalid_data(format!("invalid PNG for texture {:?}: {error}", entry.name))
-            })?;
-            let encoded =
-                encode_texture(&texture, &image, manifest.preview_channels).map_err(|error| {
-                    invalid_data(format!(
-                        "failed to encode PNG for texture {:?}: {error}",
-                        entry.name
-                    ))
-                })?;
-            texture.image_data = encoded.image_data;
-            texture.mip_offsets = encoded.mip_offsets;
-            if !texture
-                .info
-                .texture_layout
-                .set_block_height_exponent(encoded.block_height_exponent)
-            {
-                return Err(invalid_data(format!(
-                    "invalid encoded block height for texture {:?}",
-                    entry.name
-                )));
-            }
+            replace_texture_from_png(&mut texture, &png, manifest.preview_channels)
+                .map_err(|error| invalid_data(format!("texture {:?}: {error}", entry.name)))?;
         }
         textures.push(texture);
     }
@@ -483,13 +461,35 @@ pub(super) fn sidecar_stem(index: usize, name: &str) -> String {
     format!("{index:04}-{safe}")
 }
 
-fn hash_bytes(bytes: &[u8]) -> String {
+pub(super) fn hash_bytes(bytes: &[u8]) -> String {
     let mut hash = 0xcbf29ce484222325u64;
     for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("{hash:016x}")
+}
+
+pub(super) fn replace_texture_from_png(
+    texture: &mut Texture,
+    png: &[u8],
+    channel_mode: ChannelMode,
+) -> io::Result<()> {
+    validate_texture_profile(&texture.info)
+        .map_err(|error| invalid_data(format!("cannot encode PNG: {error}")))?;
+    let image = read_png(png).map_err(|error| invalid_data(format!("invalid PNG: {error}")))?;
+    let encoded = encode_texture(texture, &image, channel_mode)
+        .map_err(|error| invalid_data(format!("failed to encode PNG: {error}")))?;
+    texture.image_data = encoded.image_data;
+    texture.mip_offsets = encoded.mip_offsets;
+    if !texture
+        .info
+        .texture_layout
+        .set_block_height_exponent(encoded.block_height_exponent)
+    {
+        return Err(invalid_data("invalid encoded block height"));
+    }
+    Ok(())
 }
 
 pub(super) fn manifest_sidecar_path(value: &str, extension: &str) -> io::Result<PathBuf> {

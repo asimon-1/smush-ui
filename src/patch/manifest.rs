@@ -27,6 +27,7 @@ pub enum UpsertKind {
     BflytJson,
     BflanJson,
     BntxBundle,
+    BntxPngBundle,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

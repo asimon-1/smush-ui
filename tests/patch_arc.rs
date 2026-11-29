@@ -8,9 +8,10 @@ use smush_ui::{
     bntx::{
         Bntx, UserDataValue,
         fs::{UnpackOptions, unpack_to_directory},
-        patch::{PatchSourceFormat, create_bntx_patch},
+        patch::{BntxPatchManifest, BntxUpsertEntry, PatchSourceFormat, create_bntx_patch},
+        read_png, write_png,
     },
-    patch::{PatchArcOptions, patch_archive},
+    patch::{PatchArcOptions, create_arc_patch, patch_archive},
     sarc::{SarcArchive, SarcEntry},
 };
 use std::{fs, io::Cursor, path::Path, process::Command};
@@ -29,6 +30,484 @@ fn base_archive(path: &Path) {
         SarcEntry::new("anim/replace.bflan", b"before".to_vec()),
     ]);
     fs::write(path, original.to_bytes().unwrap()).unwrap();
+}
+
+#[test]
+fn create_patch_cli_rebuilds_changed_added_and_removed_entries() {
+    let workspace = TestDirectory::new("create-patch-arc");
+    let base = workspace.path().join("base.arc");
+    let modified = workspace.path().join("modified.arc");
+    let patch = workspace.path().join("delta");
+    let rebuilt = workspace.path().join("rebuilt.arc");
+    let original = SarcArchive::new(vec![
+        SarcEntry::new("same.bin", b"same".to_vec()),
+        SarcEntry::new("changed.bin", b"before".to_vec()),
+        SarcEntry::new("removed.bin", b"gone".to_vec()),
+        SarcEntry::hash_only(7, b"anonymous".to_vec()),
+    ]);
+    let changed = SarcArchive::new(vec![
+        SarcEntry::new("same.bin", b"same".to_vec()),
+        SarcEntry::new("changed.bin", b"after".to_vec()),
+        SarcEntry::new("added.bin", b"new".to_vec()),
+        SarcEntry::hash_only(7, b"anonymous".to_vec()),
+    ]);
+    fs::write(&base, original.to_bytes().unwrap()).unwrap();
+    fs::write(&modified, changed.to_bytes().unwrap()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_smush-ui"))
+        .args(["arc", "create-patch"])
+        .arg(&base)
+        .arg(&modified)
+        .arg(&patch)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["upsert"].as_array().unwrap().len(), 2);
+    assert!(
+        manifest["upsert"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"] == "files/changed.bin")
+    );
+    assert!(
+        manifest["upsert"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["source"] == "files/added.bin")
+    );
+    assert_eq!(manifest["remove"][0]["archive_path"], "removed.bin");
+    patch_archive(&base, patch.join("patch.json"), &rebuilt, PatchArcOptions).unwrap();
+    assert_eq!(archive(&rebuilt).entries, archive(&modified).entries);
+}
+
+#[test]
+fn create_patch_rejects_unrepresentable_changes_without_output() {
+    let workspace = TestDirectory::new("create-patch-arc-hash-only");
+    let base = workspace.path().join("base.arc");
+    let modified = workspace.path().join("modified.arc");
+    let patch = workspace.path().join("delta");
+    fs::write(
+        &base,
+        SarcArchive::new(vec![SarcEntry::hash_only(7, b"old".to_vec())])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &modified,
+        SarcArchive::new(vec![SarcEntry::hash_only(7, b"new".to_vec())])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    let error = create_arc_patch(&base, &modified, &patch).unwrap_err();
+    assert!(error.to_string().contains("hash-only"));
+    assert!(!patch.exists());
+}
+
+#[test]
+fn create_patch_uses_editable_sources_for_embedded_formats() {
+    let workspace = TestDirectory::new("create-patch-arc-formats");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("rebuilt.arc");
+    let layout = Bflyt {
+        version: [8, 0, 0, 0],
+        filesize: 0,
+        num_sections: 0,
+        sections: Vec::new(),
+    };
+    let mut layout_bytes = Cursor::new(Vec::new());
+    binrw::BinWriterExt::write_le(&mut layout_bytes, &layout).unwrap();
+    let animation = Bflan::new(vec![BflanSection::Pat1(Pat1 {
+        order: 1,
+        user_data: None,
+        start_frame: 0,
+        end_frame: 5,
+        child_binding: false,
+        name: "Edited".into(),
+        groups: vec![],
+        group_record_size: Default::default(),
+    })]);
+    let texture_base = test_bntx::synthetic_bntx();
+    let mut texture_modified = texture_base.clone();
+    texture_modified.textures[0].user_data[0].value = UserDataValue::String(vec!["edited".into()]);
+    let base = SarcArchive::new(vec![
+        SarcEntry::new("anim/main.bflan", Bflan::new(vec![]).to_bytes().unwrap()),
+        SarcEntry::new("timg/main.bntx", texture_base.to_bytes().unwrap()),
+    ]);
+    let modified = SarcArchive::new(vec![
+        SarcEntry::new("anim/main.bflan", animation.to_bytes().unwrap()),
+        SarcEntry::new("blyt/new.bflyt", layout_bytes.into_inner()),
+        SarcEntry::new("timg/main.bntx", texture_modified.to_bytes().unwrap()),
+        SarcEntry::new("timg/new.bntx", texture_base.to_bytes().unwrap()),
+    ]);
+    fs::write(&base_path, base.to_bytes().unwrap()).unwrap();
+    fs::write(&modified_path, modified.to_bytes().unwrap()).unwrap();
+    create_arc_patch(&base_path, &modified_path, &patch_dir).unwrap();
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    let upserts = manifest["upsert"].as_array().unwrap();
+    assert!(upserts.iter().any(|entry| entry["kind"] == "bflan-json"));
+    assert!(upserts.iter().any(|entry| entry["kind"] == "bflyt-json"));
+    assert!(upserts.iter().any(|entry| entry["kind"] == "bntx-bundle"));
+    assert!(
+        upserts
+            .iter()
+            .any(|entry| entry["source"] == "files/anim/main.bflan.json")
+    );
+    assert!(
+        upserts
+            .iter()
+            .any(|entry| entry["source"] == "files/blyt/new.bflyt.json")
+    );
+    assert!(
+        upserts
+            .iter()
+            .any(|entry| entry["source"] == "files/timg/new.bntx")
+    );
+    assert_eq!(manifest["patch"][0]["kind"], "bntx");
+    assert_eq!(manifest["patch"][0]["source"], "files/timg/main.bntx");
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    assert_eq!(archive(&output).entries, archive(&modified_path).entries);
+}
+
+#[test]
+fn create_patch_keeps_bntx_delta_when_container_layout_differs() {
+    let workspace = TestDirectory::new("create-patch-bntx-layout");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("rebuilt.arc");
+    let base = test_bntx::synthetic_bntx();
+    let mut modified = base.clone();
+    modified.textures[0].user_data[0].value = UserDataValue::String(vec!["edited".into()]);
+    let mut modified_bytes = modified.to_bytes().unwrap();
+    modified_bytes[0x58] = 0x7f; // The NX memory pool is ignored by the BNTX model.
+    assert_eq!(Bntx::from_bytes(&modified_bytes).unwrap(), modified);
+    fs::write(
+        &base_path,
+        SarcArchive::new(vec![SarcEntry::new(
+            "timg/main.bntx",
+            base.to_bytes().unwrap(),
+        )])
+        .to_bytes()
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new("timg/main.bntx", modified_bytes)])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    create_arc_patch(&base_path, &modified_path, &patch_dir).unwrap();
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest["patch"][0]["kind"], "bntx");
+    assert!(manifest.get("upsert").is_none());
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    assert_eq!(
+        Bntx::from_bytes(&archive(&output).entries[0].data).unwrap(),
+        Bntx::from_bytes(&archive(&modified_path).entries[0].data).unwrap()
+    );
+}
+
+#[test]
+fn create_patch_keeps_bytes_when_layout_json_cannot_reproduce_them() {
+    let workspace = TestDirectory::new("create-patch-arc-fallback");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("rebuilt.arc");
+    let layout = Bflyt {
+        version: [8, 0, 0, 0],
+        filesize: 0,
+        num_sections: 0,
+        sections: Vec::new(),
+    };
+    let mut bytes = Cursor::new(Vec::new());
+    binrw::BinWriterExt::write_le(&mut bytes, &layout).unwrap();
+    let mut modified_bytes = bytes.into_inner();
+    modified_bytes.push(0xaa);
+    fs::write(&base_path, SarcArchive::new(vec![]).to_bytes().unwrap()).unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new("blyt/layout.bflyt", modified_bytes)])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    create_arc_patch(&base_path, &modified_path, &patch_dir).unwrap();
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest["upsert"][0]["kind"], "file");
+    assert_eq!(manifest["upsert"][0]["source"], "files/blyt/layout.bflyt");
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    assert_eq!(archive(&output).entries, archive(&modified_path).entries);
+}
+
+#[test]
+fn create_patch_can_expand_semantically_stable_bflyt_json() {
+    let workspace = TestDirectory::new("create-patch-expand-bflyt");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let default_dir = workspace.path().join("default");
+    let expanded_dir = workspace.path().join("expanded");
+    let output = workspace.path().join("rebuilt.arc");
+    let mut layout = Vec::new();
+    layout.extend_from_slice(b"FLYT\xff\xfe\x14\x00");
+    layout.extend_from_slice(&[2, 2, 0, 0]);
+    layout.extend_from_slice(&53u32.to_le_bytes());
+    layout.extend_from_slice(&1u32.to_le_bytes());
+    layout.extend_from_slice(b"lyt1");
+    layout.extend_from_slice(&33u32.to_le_bytes());
+    layout.extend_from_slice(&[1, 0x7f, 0, 0]);
+    for value in [10.0f32, 20.0, 30.0, 40.0] {
+        layout.extend_from_slice(&value.to_le_bytes());
+    }
+    layout.extend_from_slice(b"Main\0");
+    assert_eq!(layout.len(), 53);
+    fs::write(&base_path, SarcArchive::new(vec![]).to_bytes().unwrap()).unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new("blyt/main.bflyt", layout.clone())])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    create_arc_patch(&base_path, &modified_path, &default_dir).unwrap();
+    let default_manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(default_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(default_manifest["upsert"][0]["kind"], "file");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_smush-ui"))
+        .args(["arc", "create-patch"])
+        .arg(&base_path)
+        .arg(&modified_path)
+        .arg(&expanded_dir)
+        .arg("--expand-bflyt")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let expanded_manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(expanded_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(expanded_manifest["upsert"][0]["kind"], "bflyt-json");
+    assert_eq!(
+        expanded_manifest["upsert"][0]["source"],
+        "files/blyt/main.bflyt.json"
+    );
+    assert!(expanded_dir.join("files/blyt/main.bflyt.json").is_file());
+    patch_archive(
+        &base_path,
+        expanded_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    let rebuilt = &archive(&output).entries[0].data;
+    assert_ne!(rebuilt, &layout);
+    let source: Bflyt = Cursor::new(&layout).read_le().unwrap();
+    let restored: Bflyt = Cursor::new(rebuilt).read_le().unwrap();
+    assert_eq!(
+        serde_jsonc2::to_vec_pretty(&source).unwrap(),
+        serde_jsonc2::to_vec_pretty(&restored).unwrap()
+    );
+}
+
+#[test]
+fn create_patch_can_expand_semantically_stable_bflan_json() {
+    let workspace = TestDirectory::new("create-patch-expand-bflan");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let default_dir = workspace.path().join("default");
+    let expanded_dir = workspace.path().join("expanded");
+    let output = workspace.path().join("rebuilt.arc");
+    let mut animation = Bflan::new(vec![]).to_bytes().unwrap();
+    animation[18] = 0x7f;
+    assert_eq!(Bflan::from_bytes(&animation).unwrap(), Bflan::new(vec![]));
+    fs::write(&base_path, SarcArchive::new(vec![]).to_bytes().unwrap()).unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new("anim/main.bflan", animation.clone())])
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    create_arc_patch(&base_path, &modified_path, &default_dir).unwrap();
+    let default_manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(default_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(default_manifest["upsert"][0]["kind"], "file");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_smush-ui"))
+        .args(["arc", "create-patch"])
+        .arg(&base_path)
+        .arg(&modified_path)
+        .arg(&expanded_dir)
+        .arg("--expand-bflan")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let expanded_manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(expanded_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(expanded_manifest["upsert"][0]["kind"], "bflan-json");
+    assert_eq!(
+        expanded_manifest["upsert"][0]["source"],
+        "files/anim/main.bflan.json"
+    );
+    patch_archive(
+        &base_path,
+        expanded_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    let rebuilt = &archive(&output).entries[0].data;
+    assert_ne!(rebuilt, &animation);
+    assert_eq!(
+        Bflan::from_bytes(rebuilt).unwrap(),
+        Bflan::from_bytes(&animation).unwrap()
+    );
+}
+
+#[test]
+fn create_patch_can_unpack_changed_bntx_to_editable_pngs() {
+    let workspace = TestDirectory::new("create-patch-expand-bntx");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("rebuilt.arc");
+    let edited_output = workspace.path().join("edited.arc");
+    let base = test_bntx::synthetic_bntx();
+    let mut modified = base.clone();
+    modified.textures[0].user_data[0].value = UserDataValue::String(vec!["edited".into()]);
+    fs::write(
+        &base_path,
+        SarcArchive::new(vec![SarcEntry::new(
+            "timg/main.bntx",
+            base.to_bytes().unwrap(),
+        )])
+        .to_bytes()
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new(
+            "timg/main.bntx",
+            modified.to_bytes().unwrap(),
+        )])
+        .to_bytes()
+        .unwrap(),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_smush-ui"))
+        .args(["arc", "create-patch"])
+        .arg(&base_path)
+        .arg(&modified_path)
+        .arg(&patch_dir)
+        .arg("--expand-bntx")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    assert!(manifest.get("upsert").is_none());
+    assert_eq!(manifest["patch"][0]["kind"], "bntx");
+    assert_eq!(manifest["patch"][0]["source"], "files/timg/main.bntx");
+    let bundle_dir = patch_dir.join("files/timg/main.bntx");
+    let bundle: BntxPatchManifest =
+        serde_jsonc2::from_slice(&fs::read(bundle_dir.join("bntx-patch.json")).unwrap()).unwrap();
+    assert_eq!(bundle.upsert.len(), 1);
+    let BntxUpsertEntry::Bin {
+        name,
+        source,
+        preview: Some(preview),
+        ..
+    } = &bundle.upsert[0]
+    else {
+        panic!("changed texture needs raw data and a PNG preview");
+    };
+    assert_eq!(name, &modified.textures[0].name);
+    assert!(bundle_dir.join(source).is_file());
+    assert!(bundle_dir.join(&preview.source).is_file());
+    assert_eq!(
+        fs::read_dir(bundle_dir.join("textures")).unwrap().count(),
+        2
+    );
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    assert_eq!(
+        Bntx::from_bytes(&archive(&output).entries[0].data).unwrap(),
+        modified
+    );
+
+    let png_path = bundle_dir.join(&preview.source);
+    let mut image = read_png(&fs::read(&png_path).unwrap()).unwrap();
+    for pixel in image.pixels.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[12, 220, 44, 180]);
+    }
+    fs::write(&png_path, write_png(&image).unwrap()).unwrap();
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &edited_output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    let edited = Bntx::from_bytes(&archive(&edited_output).entries[0].data).unwrap();
+    assert_ne!(
+        edited.textures[0].image_data,
+        modified.textures[0].image_data
+    );
+    for index in [1, 2, 3] {
+        assert_eq!(edited.textures[index], modified.textures[index]);
+    }
 }
 
 fn write_layout_json(path: &Path) {

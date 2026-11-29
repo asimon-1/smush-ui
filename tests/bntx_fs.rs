@@ -199,7 +199,10 @@ fn rejects_output_conflicts_bad_pngs_unsupported_encoders_and_symlinks() {
             .join(&manifest.textures[0].preview_path)
             .exists()
     );
-    assert!(read_bundle(&unsupported, PackOptions { from_png: true }).is_err());
+    assert_eq!(
+        read_bundle(&unsupported, PackOptions { from_png: true }).unwrap(),
+        unsupported_bntx
+    );
 
     let no_preview_conflict = workspace.path().join("no-preview-conflict");
     let existing_preview = no_preview_conflict.join("textures/0000-same_name.png");
