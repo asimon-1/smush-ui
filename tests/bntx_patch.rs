@@ -188,7 +188,7 @@ fn bin_info_rejects_unknown_fields() {
 }
 
 #[test]
-fn default_generator_uses_png_only_when_texture_bytes_are_reconstructible() {
+fn png_generator_uses_png_for_supported_textures() {
     let workspace = TestDirectory::new("png-delta");
     let base = synthetic_bntx();
     let mut modified = base.clone();
@@ -229,14 +229,23 @@ fn default_generator_uses_png_only_when_texture_bytes_are_reconstructible() {
         PatchSourceFormat::Png,
     )
     .unwrap();
-    assert_eq!(summary.png_fallbacks, ["bc1", "unsupported"]);
+    assert_eq!(summary.png_fallbacks, ["unsupported"]);
     let manifest = fs::read_to_string(patch_dir.join("bntx-patch.json")).unwrap();
     assert!(manifest.contains("\"source_format\": \"png\""));
     assert!(manifest.contains("\"source_format\": \"bin\""));
+    assert!(!manifest.contains("\"preview\""));
+    assert_eq!(fs::read_dir(patch_dir.join("textures")).unwrap().count(), 3);
     let output = workspace.path().join("out.bntx");
     patch_bntx_file(&base_path, &patch_dir, &output).unwrap();
     let patched = Bntx::from_bytes(&fs::read(output).unwrap()).unwrap();
-    assert_eq!(patched, modified);
+    assert_eq!(patched.textures.len(), modified.textures.len());
+    assert_eq!(&patched.textures[..base.textures.len()], &base.textures);
+    for (actual, expected) in patched.textures.iter().zip(&modified.textures) {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.info, expected.info);
+        assert_eq!(actual.user_data, expected.user_data);
+    }
+    assert_eq!(patched.textures.last(), modified.textures.last());
 }
 
 #[test]

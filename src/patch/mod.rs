@@ -272,16 +272,22 @@ fn create_embedded_bntx_patch(
         &modified_path,
         &directory,
         if expand_bntx {
-            PatchSourceFormat::PngPreview
-        } else {
             PatchSourceFormat::Png
+        } else {
+            PatchSourceFormat::Bin
         },
     );
     std_fs::remove_file(&base_path)?;
     std_fs::remove_file(&modified_path)?;
     if generated.is_ok()
-        && apply_bntx_patch(&base, &directory)
-            .is_ok_and(|patched| patched == after && patched.to_bytes().is_ok())
+        && apply_bntx_patch(&base, &directory).is_ok_and(|patched| {
+            patched.to_bytes().is_ok()
+                && if expand_bntx {
+                    same_bntx_metadata(&patched, &after)
+                } else {
+                    patched == after
+                }
+        })
     {
         return Ok(Some(source));
     }
@@ -289,6 +295,20 @@ fn create_embedded_bntx_patch(
         std_fs::remove_dir_all(directory)?;
     }
     Ok(None)
+}
+
+fn same_bntx_metadata(left: &Bntx, right: &Bntx) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    for bntx in [&mut left, &mut right] {
+        for texture in &mut bntx.textures {
+            if crate::bntx::supports_image_format(texture.info.format) {
+                texture.image_data.clear();
+                texture.mip_offsets.clear();
+            }
+        }
+    }
+    left == right
 }
 
 fn create_upsert_source(
@@ -355,18 +375,18 @@ fn create_upsert_source(
                 directory.display()
             )));
         }
-        let created = unpack_to_directory(
-            &bntx,
-            &directory,
-            UnpackOptions {
-                write_previews: options.expand_bntx,
-                channel_mode: if options.expand_bntx {
-                    ChannelMode::Resolved
-                } else {
-                    ChannelMode::Raw
+        let created = if options.expand_bntx {
+            crate::bntx::fs::unpack_png_sources_to_directory(&bntx, &directory)
+        } else {
+            unpack_to_directory(
+                &bntx,
+                &directory,
+                UnpackOptions {
+                    write_previews: false,
+                    channel_mode: ChannelMode::Raw,
                 },
-            },
-        );
+            )
+        };
         if created.is_ok()
             && crate::bntx::fs::read_bundle(
                 &directory,
@@ -376,7 +396,7 @@ fn create_upsert_source(
             )
             .is_ok_and(|bundle| {
                 if options.expand_bntx {
-                    bundle == bntx && bundle.to_bytes().is_ok()
+                    same_bntx_metadata(&bundle, &bntx) && bundle.to_bytes().is_ok()
                 } else {
                     bundle.to_bytes().is_ok_and(|bytes| bytes == data)
                 }

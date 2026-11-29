@@ -59,6 +59,7 @@ pub struct BundleTexture {
     pub info: TextureInfo,
     pub mip_offsets: Vec<u64>,
     pub user_data: Vec<UserData>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub raw_path: String,
     pub preview_path: String,
     pub preview_hash: Option<String>,
@@ -75,6 +76,23 @@ pub fn unpack_to_directory(
     destination: impl AsRef<Path>,
     options: UnpackOptions,
 ) -> io::Result<()> {
+    unpack_bundle(bntx, destination, options, false)
+}
+
+/// Writes PNG sources for supported textures and raw data for the rest.
+pub fn unpack_png_sources_to_directory(
+    bntx: &Bntx,
+    destination: impl AsRef<Path>,
+) -> io::Result<()> {
+    unpack_bundle(bntx, destination, UnpackOptions::default(), true)
+}
+
+fn unpack_bundle(
+    bntx: &Bntx,
+    destination: impl AsRef<Path>,
+    options: UnpackOptions,
+    png_sources_only: bool,
+) -> io::Result<()> {
     validation::validate(bntx)
         .map_err(|error| invalid_data(format!("invalid BNTX model: {error}")))?;
 
@@ -83,26 +101,37 @@ pub fn unpack_to_directory(
     let mut outputs = Vec::with_capacity(1 + bntx.textures.len() * 2);
 
     for (texture, entry) in bntx.textures.iter().zip(&mut manifest.textures) {
-        let raw_path = manifest_sidecar_path(&entry.raw_path, "bin")?;
-        outputs.push(OutputFile {
-            relative_path: raw_path,
-            data: texture.image_data.clone(),
-        });
-        if options.write_previews && supports_image_format(texture.info.format) {
+        let png = if options.write_previews && supports_image_format(texture.info.format) {
+            let encoded = decode_texture(texture, 0, options.channel_mode)
+                .map_err(|error| error.to_string())
+                .and_then(|image| write_png(&image).map_err(|error| error.to_string()));
+            match encoded {
+                Ok(png) => Some(png),
+                Err(_) if png_sources_only => None,
+                Err(error) => {
+                    return Err(invalid_data(format!(
+                        "failed to create preview for {:?}: {error}",
+                        texture.name
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+        if !png_sources_only || png.is_none() {
+            let raw_path = manifest_sidecar_path(&entry.raw_path, "bin")?;
+            outputs.push(OutputFile {
+                relative_path: raw_path,
+                data: texture.image_data.clone(),
+            });
+        } else {
+            entry.raw_path.clear();
+        }
+        if let Some(png) = png {
             let preview_path = manifest_sidecar_path(&entry.preview_path, "png")?;
-            let image = decode_texture(texture, 0, options.channel_mode).map_err(|error| {
-                invalid_data(format!(
-                    "failed to decode texture {:?}: {error}",
-                    texture.name
-                ))
-            })?;
-            let png = write_png(&image).map_err(|error| {
-                invalid_data(format!(
-                    "failed to encode preview for {:?}: {error}",
-                    texture.name
-                ))
-            })?;
-            entry.preview_hash = Some(hash_bytes(&png));
+            if !png_sources_only {
+                entry.preview_hash = Some(hash_bytes(&png));
+            }
             outputs.push(OutputFile {
                 relative_path: preview_path,
                 data: png,
@@ -154,7 +183,16 @@ pub fn read_bundle(directory: impl AsRef<Path>, options: PackOptions) -> io::Res
 
     let mut textures = Vec::with_capacity(manifest.textures.len());
     for (entry, (raw_path, preview_path)) in manifest.textures.iter().zip(paths) {
-        let image_data = read_regular_file(&directory.join(raw_path), "raw texture sidecar")?;
+        let image_data = if let Some(raw_path) = &raw_path {
+            read_regular_file(&directory.join(raw_path), "raw texture sidecar")?
+        } else if options.from_png {
+            Vec::new()
+        } else {
+            return Err(invalid_data(format!(
+                "texture {:?} has no raw source; pack with --from-png",
+                entry.name
+            )));
+        };
         let mut texture = Texture {
             name: entry.name.clone(),
             info: entry.info.clone(),
@@ -163,14 +201,17 @@ pub fn read_bundle(directory: impl AsRef<Path>, options: PackOptions) -> io::Res
             image_data,
         };
         if options.from_png {
-            if entry.preview_hash.is_none() && !supports_image_format(texture.info.format) {
+            if raw_path.is_some()
+                && entry.preview_hash.is_none()
+                && !supports_image_format(texture.info.format)
+            {
                 textures.push(texture);
                 continue;
             }
             let preview_path = directory.join(preview_path);
             let png = read_regular_file(&preview_path, "PNG texture sidecar")?;
             let current_hash = hash_bytes(&png);
-            if entry.preview_hash.as_deref() == Some(current_hash.as_str()) {
+            if raw_path.is_some() && entry.preview_hash.as_deref() == Some(current_hash.as_str()) {
                 textures.push(texture);
                 continue;
             }
@@ -401,7 +442,7 @@ impl BundleManifest {
         }
     }
 
-    fn validate(&self) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    fn validate(&self) -> io::Result<Vec<(Option<PathBuf>, PathBuf)>> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(invalid_data(format!(
                 "unsupported BNTX bundle schema version {}",
@@ -418,7 +459,17 @@ impl BundleManifest {
                     texture.name
                 )));
             }
-            let raw = manifest_sidecar_path(&texture.raw_path, "bin")?;
+            let raw = if texture.raw_path.is_empty() {
+                if !supports_image_format(texture.info.format) || texture.preview_hash.is_some() {
+                    return Err(invalid_data(format!(
+                        "texture {:?} has an invalid PNG-only source",
+                        texture.name
+                    )));
+                }
+                None
+            } else {
+                Some(manifest_sidecar_path(&texture.raw_path, "bin")?)
+            };
             let preview = manifest_sidecar_path(&texture.preview_path, "png")?;
             if texture.preview_hash.as_ref().is_some_and(|hash| {
                 hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -428,7 +479,7 @@ impl BundleManifest {
                     texture.name
                 )));
             }
-            for path in [&raw, &preview] {
+            for path in raw.iter().chain(std::iter::once(&preview)) {
                 let key = path.to_string_lossy().to_ascii_lowercase();
                 if !paths.insert(key) {
                     return Err(invalid_data(format!(

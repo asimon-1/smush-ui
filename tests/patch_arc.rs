@@ -6,7 +6,7 @@ use smush_ui::{
     bflan::{Bflan, Pat1, Section as BflanSection},
     bflyt::Bflyt,
     bntx::{
-        Bntx, UserDataValue,
+        Bntx, ImageFormat, UserDataValue,
         fs::{UnpackOptions, unpack_to_directory},
         patch::{BntxPatchManifest, BntxUpsertEntry, PatchSourceFormat, create_bntx_patch},
         read_png, write_png,
@@ -472,7 +472,7 @@ fn create_patch_can_expand_semantically_stable_bflan_json() {
 }
 
 #[test]
-fn create_patch_can_unpack_changed_bntx_to_editable_pngs() {
+fn create_patch_uses_png_source_for_changed_bntx() {
     let workspace = TestDirectory::new("create-patch-expand-bntx");
     let base_path = workspace.path().join("base.arc");
     let modified_path = workspace.path().join("modified.arc");
@@ -524,21 +524,14 @@ fn create_patch_can_unpack_changed_bntx_to_editable_pngs() {
     let bundle: BntxPatchManifest =
         serde_jsonc2::from_slice(&fs::read(bundle_dir.join("bntx-patch.json")).unwrap()).unwrap();
     assert_eq!(bundle.upsert.len(), 1);
-    let BntxUpsertEntry::Bin {
-        name,
-        source,
-        preview: Some(preview),
-        ..
-    } = &bundle.upsert[0]
-    else {
-        panic!("changed texture needs raw data and a PNG preview");
+    let BntxUpsertEntry::Png { name, source, .. } = &bundle.upsert[0] else {
+        panic!("changed texture needs a PNG source");
     };
     assert_eq!(name, &modified.textures[0].name);
     assert!(bundle_dir.join(source).is_file());
-    assert!(bundle_dir.join(&preview.source).is_file());
     assert_eq!(
         fs::read_dir(bundle_dir.join("textures")).unwrap().count(),
-        2
+        1
     );
     patch_archive(
         &base_path,
@@ -547,12 +540,15 @@ fn create_patch_can_unpack_changed_bntx_to_editable_pngs() {
         PatchArcOptions,
     )
     .unwrap();
+    let rebuilt = Bntx::from_bytes(&archive(&output).entries[0].data).unwrap();
+    assert_eq!(rebuilt.textures[0].info, modified.textures[0].info);
     assert_eq!(
-        Bntx::from_bytes(&archive(&output).entries[0].data).unwrap(),
-        modified
+        rebuilt.textures[0].user_data,
+        modified.textures[0].user_data
     );
+    assert_eq!(&rebuilt.textures[1..], &modified.textures[1..]);
 
-    let png_path = bundle_dir.join(&preview.source);
+    let png_path = bundle_dir.join(source);
     let mut image = read_png(&fs::read(&png_path).unwrap()).unwrap();
     for pixel in image.pixels.chunks_exact_mut(4) {
         pixel.copy_from_slice(&[12, 220, 44, 180]);
@@ -573,6 +569,72 @@ fn create_patch_can_unpack_changed_bntx_to_editable_pngs() {
     for index in [1, 2, 3] {
         assert_eq!(edited.textures[index], modified.textures[index]);
     }
+}
+
+#[test]
+fn expanded_added_bntx_uses_one_source_per_texture() {
+    let workspace = TestDirectory::new("create-patch-added-bntx-png");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("rebuilt.arc");
+    let mut bntx = test_bntx::synthetic_bntx();
+    let mut unsupported = bntx.textures[0].clone();
+    unsupported.name = "unsupported".into();
+    unsupported.info.format = ImageFormat::from_raw(0x1a02);
+    bntx.textures.push(unsupported);
+    fs::write(&base_path, SarcArchive::new(vec![]).to_bytes().unwrap()).unwrap();
+    fs::write(
+        &modified_path,
+        SarcArchive::new(vec![SarcEntry::new(
+            "timg/new.bntx",
+            bntx.to_bytes().unwrap(),
+        )])
+        .to_bytes()
+        .unwrap(),
+    )
+    .unwrap();
+    create_arc_patch_with_options(
+        &base_path,
+        &modified_path,
+        &patch_dir,
+        CreateArcPatchOptions {
+            expand_bntx: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest["upsert"][0]["kind"], "bntx-png-bundle");
+    let bundle_dir = patch_dir.join("files/timg/new.bntx");
+    let bundle: smush_ui::bntx::fs::BundleManifest =
+        serde_jsonc2::from_slice(&fs::read(bundle_dir.join("bntx.json")).unwrap()).unwrap();
+    assert_eq!(bundle.textures.len(), bntx.textures.len());
+    for texture in &bundle.textures[..4] {
+        assert!(texture.raw_path.is_empty());
+        assert!(bundle_dir.join(&texture.preview_path).is_file());
+    }
+    let unsupported = &bundle.textures[4];
+    assert!(bundle_dir.join(&unsupported.raw_path).is_file());
+    assert!(!bundle_dir.join(&unsupported.preview_path).exists());
+    assert_eq!(
+        fs::read_dir(bundle_dir.join("textures")).unwrap().count(),
+        bntx.textures.len()
+    );
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    let rebuilt = Bntx::from_bytes(&archive(&output).entries[0].data).unwrap();
+    for (actual, expected) in rebuilt.textures.iter().zip(&bntx.textures) {
+        assert_eq!(actual.info, expected.info);
+        assert_eq!(actual.user_data, expected.user_data);
+    }
+    assert_eq!(rebuilt.textures[4], bntx.textures[4]);
 }
 
 fn write_layout_json(path: &Path) {

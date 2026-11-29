@@ -181,7 +181,7 @@ By default, BFLYT and BFLAN JSON sources must reproduce the modified bytes exact
 
 Use `--expand-bflyt` to also write editable JSON for BFLYT entries whose parsed fields round trip but whose binary bytes do not. Applying those JSON sources can change unmodeled padding or layout bytes. Entries that cannot be parsed or whose parsed fields change on write remain binary sources.
 
-Use `--expand-bflan` for the same semantic JSON expansion of BFLAN entries. Use `--expand-bntx` to add PNG previews and raw texture data for changed textures in existing BNTX files. Unchanged textures stay in the base archive and do not appear in the patch. Added BNTX files use full bundles. An unchanged PNG keeps its original compressed texture data; editing a PNG re-encodes that texture. Formats without PNG support remain raw-only. Rebuilding a BNTX can change container layout bytes.
+Use `--expand-bflan` for the same semantic JSON expansion of BFLAN entries. Use `--expand-bntx` to write one PNG source for each supported changed texture in existing BNTX files. Unchanged textures stay in the base archive and do not appear in the patch. Added BNTX files use bundles with PNG sources for supported textures. Formats without PNG support use binary sources. PNG sources are re-encoded when applied, so compressed texture bytes may change. Rebuilding a BNTX can also change container layout bytes.
 
 For example, a `patch.json` beside `asset.bin` can insert that file:
 
@@ -341,7 +341,8 @@ cargo run -- bntx patch original.bntx delta updated.bntx
 ```
 
 `create-patch` writes `bntx-patch.json` and its texture sources into `delta`. It uses PNG sources
-when possible and binary sources for textures that cannot use PNG. Pass `--source-format bin` to
+for supported textures and binary sources for the rest. PNG sources are re-encoded when applied.
+Pass `--source-format bin` to
 store all changed textures as binary sources. `bntx patch` also accepts a directory containing
 `bntx-patch.jsonc`.
 

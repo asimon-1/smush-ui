@@ -158,7 +158,7 @@ enum ArcCommand {
     },
     /// Generate a patch directory from two SARC archives.
     #[command(
-        after_help = "Example:\n  smush-ui arc create-patch original.arc modified.arc delta --expand-bflyt --expand-bflan --expand-bntx\n\nBFLYT expansion creates selective patches for changed layouts and JSON for new layouts when parsed fields survive a round trip. BFLAN expansion accepts JSON when parsed fields survive a round trip, even if rebuilt bytes differ. BNTX expansion writes a full bundle with editable PNG previews and original texture data; unchanged previews keep the original texture data. Apply with 'smush-ui arc patch original.arc delta/patch.json rebuilt.arc'."
+        after_help = "Example:\n  smush-ui arc create-patch original.arc modified.arc delta --expand-bflyt --expand-bflan --expand-bntx\n\nBFLYT expansion creates selective patches for changed layouts and JSON for new layouts when parsed fields survive a round trip. BFLAN expansion accepts JSON when parsed fields survive a round trip, even if rebuilt bytes differ. BNTX expansion writes PNG sources for supported textures and binary sources for the rest. PNG sources are re-encoded when applied. Apply with 'smush-ui arc patch original.arc delta/patch.json rebuilt.arc'."
     )]
     CreatePatch {
         base: PathBuf,
@@ -170,7 +170,7 @@ enum ArcCommand {
         /// Use JSON for BFLAN entries with stable parsed fields even if rebuilt bytes differ.
         #[arg(long)]
         expand_bflan: bool,
-        /// Add PNG previews for changed BNTX textures, or unpack added BNTX files.
+        /// Use PNG sources for supported BNTX textures in archive patches.
         #[arg(long)]
         expand_bntx: bool,
     },
@@ -260,7 +260,7 @@ enum BntxCommand {
     },
     /// Generate a delta bundle between two BNTX containers.
     #[command(
-        after_help = "Example:\n  smush-ui bntx create-patch original.bntx modified.bntx delta --source-format png\n\nUse --source-format bin to store binary texture data. PNG mode falls back to binary when needed."
+        after_help = "Example:\n  smush-ui bntx create-patch original.bntx modified.bntx delta --source-format png\n\nUse --source-format bin to store binary texture data. PNG mode re-encodes supported textures and falls back to binary for the rest."
     )]
     CreatePatch {
         base: PathBuf,
