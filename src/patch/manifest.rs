@@ -42,6 +42,7 @@ pub struct PatchEntry {
 #[serde(rename_all = "kebab-case")]
 pub enum PatchKind {
     Bntx,
+    Bflyt,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

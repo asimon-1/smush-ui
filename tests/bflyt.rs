@@ -1,8 +1,12 @@
-use std::{fs, io::Cursor, path::Path};
+#[path = "common/fs.rs"]
+mod test_fs;
+
+use std::{fs, io::Cursor, path::Path, process::Command};
 
 use binrw::{BinReaderExt, BinWriterExt};
 use smush_ui::bflyt::{
     Bflyt, Section,
+    patch::{create_bflyt_patch, patch_bflyt_file},
     sections::{
         Bounding, Group, GroupEnd, GroupStart, LineTransform, Pane, PaneEnd, PaneFlags, PaneInfo,
         PaneOrigin, PaneStart, PaneUsageFlags, PartScalingFlags, Parts, PartsData,
@@ -11,6 +15,180 @@ use smush_ui::bflyt::{
         Vec3, Window, WindowFrameMode,
     },
 };
+use test_fs::TestDirectory;
+
+#[test]
+fn patch_changes_only_selected_layout_fields() {
+    let workspace = TestDirectory::new("bflyt-patch");
+    let base = workspace.path().join("base.bflyt");
+    let modified = workspace.path().join("modified.bflyt");
+    let alternate = workspace.path().join("alternate.bflyt");
+    let output = workspace.path().join("output.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    fs::write(&base, BFLYT).unwrap();
+
+    let original: Bflyt = Cursor::new(BFLYT).read_le().unwrap();
+    let mut changed = serde_jsonc2::to_value(&original).unwrap();
+    changed["sections"][0]["Layout"]["name"] = "Changed".into();
+    let modified_layout: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    bytes.write_le(&modified_layout).unwrap();
+    fs::write(&modified, bytes.into_inner()).unwrap();
+
+    create_bflyt_patch(&base, &modified, &patch_dir).unwrap();
+    let manifest: serde_json::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("bflyt-patch.json")).unwrap()).unwrap();
+    assert!(manifest.is_array());
+    assert_eq!(manifest.as_array().unwrap().len(), 1);
+    assert_eq!(manifest[0]["op"], "replace");
+    assert_eq!(manifest[0]["path"], "/sections/0/Layout/name");
+    assert_eq!(manifest[0]["value"], "Changed");
+
+    let mut other = serde_jsonc2::to_value(&original).unwrap();
+    other["sections"][0]["Layout"]["height"] = 80.0.into();
+    let other_layout: Bflyt = serde_jsonc2::from_value(other).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    bytes.write_le(&other_layout).unwrap();
+    fs::write(&alternate, bytes.into_inner()).unwrap();
+    patch_bflyt_file(&alternate, &patch_dir, &output).unwrap();
+    let result: Bflyt = Cursor::new(fs::read(&output).unwrap()).read_le().unwrap();
+    let result = serde_jsonc2::to_value(&result).unwrap();
+    assert_eq!(result["sections"][0]["Layout"]["name"], "Changed");
+    assert_eq!(result["sections"][0]["Layout"]["height"], 80.0);
+}
+
+#[test]
+fn patch_replaces_a_field_without_requiring_the_original_value() {
+    let workspace = TestDirectory::new("bflyt-patch-conflict");
+    let base = workspace.path().join("base.bflyt");
+    let modified = workspace.path().join("modified.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    let output = workspace.path().join("output.bflyt");
+    fs::write(&base, BFLYT).unwrap();
+    let original: Bflyt = Cursor::new(BFLYT).read_le().unwrap();
+    let mut changed = serde_jsonc2::to_value(&original).unwrap();
+    changed["sections"][0]["Layout"]["name"] = "Changed".into();
+    let layout: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    bytes.write_le(&layout).unwrap();
+    fs::write(&modified, bytes.into_inner()).unwrap();
+    create_bflyt_patch(&base, &modified, &patch_dir).unwrap();
+    patch_bflyt_file(&modified, &patch_dir, &output).unwrap();
+    let result: Bflyt = Cursor::new(fs::read(&output).unwrap()).read_le().unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(result).unwrap(),
+        serde_jsonc2::to_value(layout).unwrap()
+    );
+}
+
+#[test]
+fn empty_patch_keeps_original_bytes_and_null_is_an_rfc6902_value() {
+    let workspace = TestDirectory::new("bflyt-patch-empty");
+    let base = workspace.path().join("base.bflyt");
+    let output = workspace.path().join("output.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    fs::write(&base, BFLYT).unwrap();
+    create_bflyt_patch(&base, &base, &patch_dir).unwrap();
+    patch_bflyt_file(&base, &patch_dir, &output).unwrap();
+    assert_eq!(fs::read(output).unwrap(), BFLYT);
+
+    let patch: json_patch::Patch =
+        serde_jsonc2::from_str(r#"[{"op":"replace","path":"/x","value":null}]"#).unwrap();
+    let patch = serde_json::to_value(patch).unwrap();
+    assert!(patch[0]["value"].is_null());
+}
+
+#[test]
+fn patch_rejects_missing_remove_path_without_touching_output() {
+    let workspace = TestDirectory::new("bflyt-patch-remove");
+    let base = workspace.path().join("base.bflyt");
+    let output = workspace.path().join("output.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    fs::write(&base, BFLYT).unwrap();
+    fs::create_dir(&patch_dir).unwrap();
+    fs::write(
+        patch_dir.join("bflyt-patch.json"),
+        r#"[{"op":"remove","path":"/sections/0/Layout/missing"}]"#,
+    )
+    .unwrap();
+    fs::write(&output, b"sentinel").unwrap();
+    assert!(patch_bflyt_file(&base, &patch_dir, &output).is_err());
+    assert_eq!(fs::read(output).unwrap(), b"sentinel");
+}
+
+#[test]
+fn patch_accepts_all_rfc6902_operations() {
+    let workspace = TestDirectory::new("bflyt-rfc6902");
+    let base = workspace.path().join("base.bflyt");
+    let output = workspace.path().join("output.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    fs::write(&base, BFLYT).unwrap();
+    fs::create_dir(&patch_dir).unwrap();
+    let original: Bflyt = Cursor::new(BFLYT).read_le().unwrap();
+    let section = serde_json::to_value(&original).unwrap()["sections"][0].clone();
+    let patch = serde_json::json!([
+        {"op":"test", "path":"/sections/0/Layout/name", "value":"Main"},
+        {"op":"add", "path":"/sections/1", "value":section},
+        {"op":"copy", "from":"/sections/0", "path":"/sections/2"},
+        {"op":"replace", "path":"/sections/2/Layout/name", "value":"New"},
+        {"op":"move", "from":"/sections/2", "path":"/sections/0"},
+        {"op":"remove", "path":"/sections/1"}
+    ]);
+    fs::write(
+        patch_dir.join("bflyt-patch.json"),
+        serde_json::to_vec(&patch).unwrap(),
+    )
+    .unwrap();
+    patch_bflyt_file(&base, &patch_dir, &output).unwrap();
+    let result: Bflyt = Cursor::new(fs::read(output).unwrap()).read_le().unwrap();
+    let result = serde_json::to_value(result).unwrap();
+    assert_eq!(result["sections"].as_array().unwrap().len(), 2);
+    assert_eq!(result["sections"][0]["Layout"]["name"], "New");
+    assert_eq!(result["sections"][1]["Layout"]["name"], "Main");
+}
+
+#[test]
+fn cli_creates_and_applies_bflyt_patch() {
+    let workspace = TestDirectory::new("bflyt-patch-cli");
+    let base = workspace.path().join("base.bflyt");
+    let modified = workspace.path().join("modified.bflyt");
+    let output = workspace.path().join("output.bflyt");
+    let patch_dir = workspace.path().join("patch");
+    fs::write(&base, BFLYT).unwrap();
+    let original: Bflyt = Cursor::new(BFLYT).read_le().unwrap();
+    let mut changed = serde_jsonc2::to_value(&original).unwrap();
+    changed["sections"][0]["Layout"]["name"] = "Changed".into();
+    let layout: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let mut bytes = Cursor::new(Vec::new());
+    bytes.write_le(&layout).unwrap();
+    fs::write(&modified, bytes.into_inner()).unwrap();
+    let cli = env!("CARGO_BIN_EXE_smush-ui");
+    assert!(
+        Command::new(cli)
+            .args(["bflyt", "create-patch"])
+            .arg(&base)
+            .arg(&modified)
+            .arg(&patch_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(cli)
+            .args(["bflyt", "patch"])
+            .arg(&base)
+            .arg(&patch_dir)
+            .arg(&output)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result: Bflyt = Cursor::new(fs::read(output).unwrap()).read_le().unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(result).unwrap(),
+        serde_jsonc2::to_value(layout).unwrap()
+    );
+}
 
 #[rustfmt::skip]
 const BFLYT: &[u8] = &[

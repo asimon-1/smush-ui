@@ -11,7 +11,10 @@ use smush_ui::{
         patch::{BntxPatchManifest, BntxUpsertEntry, PatchSourceFormat, create_bntx_patch},
         read_png, write_png,
     },
-    patch::{PatchArcOptions, create_arc_patch, patch_archive},
+    patch::{
+        CreateArcPatchOptions, PatchArcOptions, create_arc_patch, create_arc_patch_with_options,
+        patch_archive,
+    },
     sarc::{SarcArchive, SarcEntry},
 };
 use std::{fs, io::Cursor, path::Path, process::Command};
@@ -21,6 +24,68 @@ use test_fs::TestDirectory;
 
 fn archive(path: &Path) -> SarcArchive {
     SarcArchive::from_bytes(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn expanded_archive_patch_changes_existing_bflyt_without_upsert() {
+    let workspace = TestDirectory::new("arc-bflyt-patch");
+    let base_path = workspace.path().join("base.arc");
+    let modified_path = workspace.path().join("modified.arc");
+    let patch_dir = workspace.path().join("delta");
+    let output = workspace.path().join("output.arc");
+    let layout = Bflyt {
+        version: [1, 0, 0, 0],
+        filesize: 0,
+        num_sections: 0,
+        sections: vec![],
+    };
+    let changed = Bflyt {
+        version: [2, 0, 0, 0],
+        filesize: 0,
+        num_sections: 0,
+        sections: vec![],
+    };
+    let mut before = Cursor::new(Vec::new());
+    let mut after = Cursor::new(Vec::new());
+    binrw::BinWriterExt::write_le(&mut before, &layout).unwrap();
+    binrw::BinWriterExt::write_le(&mut after, &changed).unwrap();
+    let original = SarcArchive::new(vec![
+        SarcEntry::new("blyt/layout.bflyt", before.into_inner()),
+        SarcEntry::new("other.bin", b"keep".to_vec()),
+    ]);
+    let modified = SarcArchive::new(vec![
+        SarcEntry::new("blyt/layout.bflyt", after.into_inner()),
+        SarcEntry::new("other.bin", b"keep".to_vec()),
+    ]);
+    fs::write(&base_path, original.to_bytes().unwrap()).unwrap();
+    fs::write(&modified_path, modified.to_bytes().unwrap()).unwrap();
+    create_arc_patch_with_options(
+        &base_path,
+        &modified_path,
+        &patch_dir,
+        CreateArcPatchOptions {
+            expand_bflyt: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest["patch"][0]["kind"], "bflyt");
+    assert!(manifest.get("upsert").is_none());
+    assert!(
+        patch_dir
+            .join("files/blyt/layout.bflyt/bflyt-patch.json")
+            .is_file()
+    );
+    patch_archive(
+        &base_path,
+        patch_dir.join("patch.json"),
+        &output,
+        PatchArcOptions,
+    )
+    .unwrap();
+    assert_eq!(archive(&output).entries, archive(&modified_path).entries);
 }
 
 fn base_archive(path: &Path) {

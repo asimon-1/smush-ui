@@ -22,7 +22,10 @@ use self::{
 };
 use crate::{
     bflan::Bflan,
-    bflyt::Bflyt,
+    bflyt::{
+        Bflyt,
+        patch::{apply_bflyt_patch_document, create_bflyt_patch_document},
+    },
     bntx::{
         Bntx, ChannelMode,
         fs::{PackOptions, UnpackOptions, unpack_to_directory},
@@ -143,6 +146,17 @@ pub fn create_arc_patch_with_options(
                 )));
             }
             if let Some(previous) = previous
+                && options.expand_bflyt
+                && let Some(source) = create_embedded_bflyt_patch(previous, entry, name, &staged)?
+            {
+                manifest.patch.push(PatchEntry {
+                    archive_path: name.into(),
+                    kind: PatchKind::Bflyt,
+                    source,
+                });
+                continue;
+            }
+            if let Some(previous) = previous
                 && let Some(source) = create_embedded_bntx_patch(
                     previous,
                     entry,
@@ -185,6 +199,45 @@ pub fn create_arc_patch_with_options(
         let _ = std_fs::remove_dir_all(&staged);
     }
     result
+}
+
+fn create_embedded_bflyt_patch(
+    previous: &crate::sarc::SarcEntry,
+    modified: &crate::sarc::SarcEntry,
+    name: &str,
+    staged: &Path,
+) -> io::Result<Option<String>> {
+    if !previous.data.starts_with(b"FLYT\xff\xfe\x14\x00")
+        || !modified.data.starts_with(b"FLYT\xff\xfe\x14\x00")
+    {
+        return Ok(None);
+    }
+    let mut before_reader = Cursor::new(&previous.data);
+    let mut after_reader = Cursor::new(&modified.data);
+    let (Ok(before), Ok(after)) = (
+        before_reader.read_le::<Bflyt>(),
+        after_reader.read_le::<Bflyt>(),
+    ) else {
+        return Ok(None);
+    };
+    if before_reader.position() != previous.data.len() as u64
+        || after_reader.position() != modified.data.len() as u64
+    {
+        return Ok(None);
+    }
+    let Ok(patch) = create_bflyt_patch_document(&before, &after) else {
+        return Ok(None);
+    };
+    if !apply_bflyt_patch_document(&before, &patch).is_ok_and(|patched| {
+        serde_jsonc2::to_value(patched).ok() == serde_jsonc2::to_value(&after).ok()
+    }) {
+        return Ok(None);
+    }
+    let source = format!("files/{name}");
+    let json =
+        serde_json::to_vec_pretty(&patch).map_err(|error| invalid_data(error.to_string()))?;
+    write_generated_file(staged, &format!("{source}/bflyt-patch.json"), &json)?;
+    Ok(Some(source))
 }
 
 fn create_embedded_bntx_patch(
@@ -517,15 +570,39 @@ pub fn patch_archive(
                 )
             })?;
         let original_data = &original.entries[original_index].data;
-        let bntx = Bntx::from_bytes(original_data)
-            .map_err(|error| invalid_data(format!("{context}: invalid BNTX: {error}")))?;
-        let patched = apply_bntx_patch(&bntx, &directory)
-            .map_err(|error| io::Error::new(error.kind(), format!("{context}: {error}")))?;
-        let data = patched.to_bytes().map_err(|error| {
-            invalid_data(format!(
-                "{context}: failed to serialize patched BNTX: {error}"
-            ))
-        })?;
+        let data = match entry.kind {
+            PatchKind::Bntx => {
+                let bntx = Bntx::from_bytes(original_data)
+                    .map_err(|error| invalid_data(format!("{context}: invalid BNTX: {error}")))?;
+                let patched = apply_bntx_patch(&bntx, &directory)
+                    .map_err(|error| io::Error::new(error.kind(), format!("{context}: {error}")))?;
+                patched.to_bytes().map_err(|error| {
+                    invalid_data(format!(
+                        "{context}: failed to serialize patched BNTX: {error}"
+                    ))
+                })?
+            }
+            PatchKind::Bflyt => {
+                let layout: Bflyt = Cursor::new(original_data)
+                    .read_le()
+                    .map_err(|error| invalid_data(format!("{context}: invalid BFLYT: {error}")))?;
+                let path = directory.join("bflyt-patch.json");
+                let source = format!("{}/bflyt-patch.json", entry.source);
+                let patch: json_patch::Patch =
+                    serde_json::from_slice(&read_source(&root, &source, &context)?)
+                        .map_err(|error| invalid_data(format!("{}: {error}", path.display())))?;
+                if patch.0.is_empty() {
+                    original_data.clone()
+                } else {
+                    let result = apply_bflyt_patch_document(&layout, &patch)?;
+                    let mut writer = Cursor::new(Vec::new());
+                    writer.write_le(&result).map_err(|error| {
+                        invalid_data(format!("{context}: failed to serialize BFLYT: {error}"))
+                    })?;
+                    writer.into_inner()
+                }
+            }
+        };
         prepared_patches.push((entry.archive_path.clone(), data));
     }
     let mut result = original.clone();

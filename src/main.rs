@@ -12,7 +12,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use smush_ui::{
     bflan::Bflan,
-    bflyt::Bflyt,
+    bflyt::{
+        Bflyt,
+        patch::{create_bflyt_patch, patch_bflyt_file},
+    },
     bntx::{
         AddTextureOptions, Bntx, BntxInspection, ChannelMode, NewTextureFormat, TextureProfile,
         fs::{
@@ -36,7 +39,7 @@ use smush_ui::{
 #[derive(Parser)]
 #[command(
     about = "Edit Nintendo Switch UI layouts and archives",
-    after_help = "Command tree:\n  bflyt\n    to-json\n    from-json\n  bflan\n    to-json\n    from-json\n  arc\n    unpack\n    pack\n    add-file\n    patch\n    create-patch\n    list\n    diff\n  bntx\n    unpack\n    pack\n    add-texture\n    patch\n    create-patch\n    create\n    list\n    diff\n\nRun 'smush-ui <FILETYPE> --help' for required arguments, or 'smush-ui <FILETYPE> <COMMAND> --help' for options and examples."
+    after_help = "Command tree:\n  bflyt\n    to-json\n    from-json\n    patch\n    create-patch\n  bflan\n    to-json\n    from-json\n  arc\n    unpack\n    pack\n    add-file\n    patch\n    create-patch\n    list\n    diff\n  bntx\n    unpack\n    pack\n    add-texture\n    patch\n    create-patch\n    create\n    list\n    diff\n\nRun 'smush-ui <FILETYPE> --help' for required arguments, or 'smush-ui <FILETYPE> <COMMAND> --help' for options and examples."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,7 +50,7 @@ struct Cli {
 enum Command {
     /// Read and write BFLYT layouts.
     #[command(
-        after_help = "Required arguments:\n  to-json <INPUT> <OUTPUT>\n  from-json <INPUT> <OUTPUT>\n\nRun 'smush-ui bflyt <COMMAND> --help' for options and examples."
+        after_help = "Required arguments:\n  to-json <INPUT> <OUTPUT>\n  from-json <INPUT> <OUTPUT>\n  patch <INPUT> <PATCH_DIRECTORY> <OUTPUT>\n  create-patch <BASE> <MODIFIED> <PATCH_DIRECTORY>\n\nRun 'smush-ui bflyt <COMMAND> --help' for options and examples."
     )]
     Bflyt {
         #[command(subcommand)]
@@ -87,6 +90,24 @@ enum BflytCommand {
     /// Serialize JSON to a little-endian BFLYT file.
     #[command(after_help = "Example:\n  smush-ui bflyt from-json layout.json rebuilt-layout.bflyt")]
     FromJson { input: PathBuf, output: PathBuf },
+    /// Apply selective changes from a BFLYT patch directory.
+    #[command(
+        after_help = "Example:\n  smush-ui bflyt patch original.bflyt delta updated.bflyt\n\nThe directory contains bflyt-patch.json as an RFC 6902 JSON Patch array."
+    )]
+    Patch {
+        input: PathBuf,
+        patch_directory: PathBuf,
+        output: PathBuf,
+    },
+    /// Generate a selective patch from two BFLYT layouts.
+    #[command(
+        after_help = "Example:\n  smush-ui bflyt create-patch original.bflyt modified.bflyt delta\n\nWrites delta/bflyt-patch.json as an RFC 6902 JSON Patch array."
+    )]
+    CreatePatch {
+        base: PathBuf,
+        modified: PathBuf,
+        patch_directory: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -137,13 +158,13 @@ enum ArcCommand {
     },
     /// Generate a patch directory from two SARC archives.
     #[command(
-        after_help = "Example:\n  smush-ui arc create-patch original.arc modified.arc delta --expand-bflyt --expand-bflan --expand-bntx\n\nBFLYT and BFLAN expansion accepts JSON when parsed fields survive a round trip, even if rebuilt bytes differ. BNTX expansion writes a full bundle with editable PNG previews and original texture data; unchanged previews keep the original texture data. Apply with 'smush-ui arc patch original.arc delta/patch.json rebuilt.arc'."
+        after_help = "Example:\n  smush-ui arc create-patch original.arc modified.arc delta --expand-bflyt --expand-bflan --expand-bntx\n\nBFLYT expansion creates selective patches for changed layouts and JSON for new layouts when parsed fields survive a round trip. BFLAN expansion accepts JSON when parsed fields survive a round trip, even if rebuilt bytes differ. BNTX expansion writes a full bundle with editable PNG previews and original texture data; unchanged previews keep the original texture data. Apply with 'smush-ui arc patch original.arc delta/patch.json rebuilt.arc'."
     )]
     CreatePatch {
         base: PathBuf,
         modified: PathBuf,
         patch_directory: PathBuf,
-        /// Use JSON for BFLYT entries with stable parsed fields even if rebuilt bytes differ.
+        /// Create selective patches for changed BFLYT entries and JSON for new entries.
         #[arg(long)]
         expand_bflyt: bool,
         /// Use JSON for BFLAN entries with stable parsed fields even if rebuilt bytes differ.
@@ -392,6 +413,23 @@ fn run() -> Result<RunOutcome, Box<dyn std::error::Error>> {
                 BufWriter::new(output_file)
                     .write_le(&layout)
                     .map_err(|error| path_error("write BFLYT output", &output, error))?;
+            }
+            BflytCommand::Patch {
+                input,
+                patch_directory,
+                output,
+            } => {
+                patch_bflyt_file(&input, &patch_directory, &output)
+                    .map_err(|error| paths_error("patch BFLYT", &input, &output, error))?;
+            }
+            BflytCommand::CreatePatch {
+                base,
+                modified,
+                patch_directory,
+            } => {
+                create_bflyt_patch(&base, &modified, &patch_directory).map_err(|error| {
+                    paths_error("create BFLYT patch", &base, &patch_directory, error)
+                })?;
             }
         },
         Command::Arc { command } => match command {
