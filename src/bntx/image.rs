@@ -24,7 +24,6 @@ pub enum ChannelMode {
     Resolved,
 }
 
-/// Whether the in-process codec supports this BNTX image format.
 pub fn supports_image_format(format: ImageFormat) -> bool {
     codec_format(format).is_ok()
 }
@@ -63,7 +62,6 @@ impl RgbaImage {
     }
 }
 
-/// Compressed mip data ready to store in a BNTX texture.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EncodedImage {
     pub image_data: Vec<u8>,
@@ -71,7 +69,6 @@ pub struct EncodedImage {
     pub block_height_exponent: u8,
 }
 
-/// Decodes one texture mip through the pure-Rust BC codec.
 pub fn decode_texture(
     texture: &Texture,
     mip_level: u32,

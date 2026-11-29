@@ -17,7 +17,6 @@ use walkdir::WalkDir;
 const MANIFEST_NAME: &str = "bntx.json";
 const SCHEMA_VERSION: u32 = 1;
 
-/// Options controlling creation of an editable BNTX bundle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnpackOptions {
     pub write_previews: bool,
@@ -33,7 +32,6 @@ impl Default for UnpackOptions {
     }
 }
 
-/// Options controlling reconstruction of a BNTX bundle.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PackOptions {
     pub from_png: bool,

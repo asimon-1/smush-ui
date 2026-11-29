@@ -16,7 +16,6 @@ const HASH_MULTIPLIER: u32 = 101;
 const ORDINARY_ALIGNMENT: u64 = 0x10;
 const GPU_ALIGNMENT: u64 = 0x1000;
 
-/// A file stored in a SARC archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SarcEntry {
     pub hash: u32,
@@ -46,7 +45,7 @@ struct Sfat {
     #[br(assert(entry_count <= MAX_ENTRIES, "SFAT entry count exceeds 0x3fff"))]
     entry_count: u16,
     #[br(count = entry_count)]
-    #[brw(magic = 101u32)] // HASH_MULTIPLIER
+    #[brw(magic = 101u32)]
     records: Vec<SfatRecord>,
 }
 

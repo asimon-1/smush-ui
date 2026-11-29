@@ -379,7 +379,6 @@ fn synthetic_bntx(texture_count: usize, with_user_data: bool) -> SyntheticFixtur
     let relocation = bytes.len();
     bytes.resize(relocation + 0x10 + 2 * 0x18 + 0x08, 0);
 
-    // Common file and NX headers.
     bytes[0..8].copy_from_slice(b"BNTX\0\0\0\0");
     bytes[8] = 0; // micro
     bytes[9] = 0; // minor
@@ -401,7 +400,6 @@ fn synthetic_bntx(texture_count: usize, with_user_data: bool) -> SyntheticFixtur
     put_u64(&mut bytes, 0x40, 0x58);
     put_u64(&mut bytes, 0x58, brtd as u64);
 
-    // Pointer table and BRTI records.
     for index in 0..texture_count {
         let offset = texture_blocks[index];
         put_u64(&mut bytes, pointer_table + index * 8, offset as u64);

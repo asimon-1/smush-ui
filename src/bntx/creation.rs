@@ -7,7 +7,6 @@ use binrw::BinResult;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// One of the BNTX formats supported for newly encoded textures.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NewTextureFormat {
@@ -68,7 +67,6 @@ pub enum TextureProfile {
     Format(NewTextureFormat),
 }
 
-/// Options controlling texture insertion or replacement.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AddTextureOptions {
     pub profile: Option<TextureProfile>,

@@ -8,7 +8,6 @@ use crate::bflyt::Section;
 use super::common::{align_up, fixed_string_to_string, string_to_fixed_string};
 use super::{PaneInfo, User, Vec2, Vec3};
 
-/// Which textbox values a parts property overrides.
 #[bitsize(8, new = pub)]
 #[derive(
     Clone, Copy, DebugBits, DefaultBits, DeserializeBits, Eq, FromBits, PartialEq, SerializeBits,
@@ -21,7 +20,6 @@ pub struct TextboxUsageFlags {
     pub reserved: u5,
 }
 
-/// Which common pane values a parts property overrides.
 #[bitsize(8, new = pub)]
 #[derive(
     Clone, Copy, DebugBits, DefaultBits, DeserializeBits, Eq, FromBits, PartialEq, SerializeBits,
@@ -37,7 +35,6 @@ pub struct PaneUsageFlags {
     pub use_alpha: bool,
 }
 
-/// Which material-related pane values a parts property overrides.
 #[bitsize(8, new = pub)]
 #[derive(
     Clone, Copy, DebugBits, DefaultBits, DeserializeBits, Eq, FromBits, PartialEq, SerializeBits,
@@ -51,7 +48,6 @@ pub struct PartsMaterialUsageFlags {
     pub reserved: u4,
 }
 
-/// The compact common-pane override stored by a parts property.
 #[derive(Serialize, Deserialize)]
 #[binrw]
 #[non_exhaustive]

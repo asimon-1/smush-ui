@@ -4,7 +4,6 @@ use std::io::{Cursor, Read, Seek, Write};
 
 use super::common::{align_up, read_null_string_at, write_u16, write_u32, write_u32_at};
 
-/// `usd1` user-data section.
 #[derive(Serialize, Deserialize)]
 #[binrw]
 #[brw(magic = b"usd1")]
@@ -17,7 +16,6 @@ pub struct User {
     pub data: UserData,
 }
 
-/// The named values stored by a `usd1` section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UserData {
     pub entries: Vec<UserDataEntry>,
@@ -88,10 +86,8 @@ impl UserDataValue {
     }
 }
 
-/// System data currently understood by BFLYT.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UserSystemData {
-    /// Layout animation-tag names.
     AnimationTagNames(Vec<String>),
 }
 

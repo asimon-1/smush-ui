@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::bflyt::sections::common::{fixed_string_to_string, string_to_fixed_string};
 use crate::bflyt::sections::user::{UserData, UserDataEntry, UserDataValue};
 
-use super::common::{
+use crate::common::{
     align4, bytes_at, checked_u32, invalid, patch_relative, read_cstr, u16_at, u32_at,
 };
 

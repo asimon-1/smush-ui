@@ -85,7 +85,6 @@ pub struct WindowFrame {
     pub texture_flip: TextureFlip,
 }
 
-/// Texture-coordinate transform mode.
 #[bitsize(8)]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, FromBits, PartialEq, Serialize)]
 pub enum TextureFlip {

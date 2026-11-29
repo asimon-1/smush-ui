@@ -20,7 +20,6 @@ pub struct SurfaceLayout {
 }
 
 impl SurfaceLayout {
-    /// Creates a layout for a supported BNTX image format.
     pub fn new(
         format: ImageFormat,
         width: u32,
@@ -92,7 +91,6 @@ impl SurfaceLayout {
         self.height.div_ceil(4)
     }
 
-    /// Size of the tightly packed row-major compressed blocks.
     pub fn linear_size(&self) -> BinResult<usize> {
         usize_value(
             u128::from(self.width_blocks())
@@ -102,7 +100,6 @@ impl SurfaceLayout {
         )
     }
 
-    /// Size of the padded Tegra block-linear surface.
     pub fn swizzled_size(&self) -> BinResult<usize> {
         let width_bytes = u128::from(self.width_blocks()) * u128::from(self.bytes_per_block);
         let block_height = 1u128 << self.block_height_exponent;
@@ -113,7 +110,6 @@ impl SurfaceLayout {
         usize_value(width_bytes * height_blocks, "block-linear surface size")
     }
 
-    /// Converts tightly packed compressed blocks to Tegra block-linear order.
     pub fn swizzle(&self, linear: &[u8]) -> BinResult<Vec<u8>> {
         let linear_size = self.linear_size()?;
         if linear.len() != linear_size {
@@ -130,7 +126,6 @@ impl SurfaceLayout {
         Ok(swizzled)
     }
 
-    /// Converts a Tegra block-linear surface to tightly packed compressed blocks.
     pub fn deswizzle(&self, swizzled: &[u8]) -> BinResult<Vec<u8>> {
         let swizzled_size = self.swizzled_size()?;
         if swizzled.len() != swizzled_size {

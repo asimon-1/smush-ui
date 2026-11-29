@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bflyt::sections::common::{fixed_string_to_string, string_to_fixed_string};
 
-use super::common::{
+use crate::common::{
     align4, bytes_at, checked_u32, invalid, patch_relative, patch_u32, read_cstr, u32_at,
 };
 

@@ -32,7 +32,6 @@ impl BflytDiff {
     }
 }
 
-/// Serialize two layouts through their public Serde representation and compare them.
 pub fn diff_bflyt(left: &Bflyt, right: &Bflyt) -> Result<BflytDiff, serde_jsonc2::Error> {
     let left = serde_jsonc2::to_value(left)?;
     let right = serde_jsonc2::to_value(right)?;

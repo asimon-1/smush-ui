@@ -40,7 +40,6 @@ impl PartialEq for Bntx {
     }
 }
 
-/// One texture and its exact raw swizzled image payload.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Texture {
     pub name: String,

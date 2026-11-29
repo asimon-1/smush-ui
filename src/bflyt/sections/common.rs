@@ -188,13 +188,10 @@ pub struct PaneInfo {
     #[br(map = |bits: u8| PaneFlags::from(u8::new(bits)))]
     #[bw(map = |flags: &PaneFlags| u8::from(*flags).value())]
     pub flags: PaneFlags,
-    /// Origin and parent-origin bitfield.
     #[br(map = |bits: u8| PaneOrigin::from(u8::new(bits)))]
     #[bw(map = |origin: &PaneOrigin| u8::from(*origin).value())]
     pub origin: PaneOrigin,
-    /// Opacity value.
     pub alpha: u8,
-    /// Scaling mode for a referenced parts layout.
     #[br(map = |bits: u8| PartScalingFlags::from(u8::new(bits)))]
     #[bw(map = |flags: &PartScalingFlags| u8::from(*flags).value())]
     pub part_scaling: PartScalingFlags,

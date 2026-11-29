@@ -3,13 +3,12 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use binrw::{BinReaderExt, BinResult, BinWriterExt, Endian, binrw};
 use serde::{Deserialize, Serialize};
 
-mod common;
 pub mod inspect;
 mod pah1;
 mod pai1;
 mod pat1;
 
-use common::{checked_u32, invalid};
+use crate::common::{checked_u32, invalid};
 
 pub use pah1::{Pah1, SharedAnimation};
 pub use pai1::{AnimationEntry, AnimationTag, Curve, HermiteKey, Pai1, PaiFlags, StepKey, Track};
