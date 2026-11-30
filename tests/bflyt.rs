@@ -6,13 +6,16 @@ use std::{fs, io::Cursor, path::Path, process::Command};
 use binrw::{BinReaderExt, BinWriterExt};
 use smush_ui::bflyt::{
     Bflyt, Section,
-    patch::{create_bflyt_patch, patch_bflyt_file},
+    patch::{
+        apply_bflyt_patch_document, create_bflyt_patch, create_bflyt_patch_document,
+        patch_bflyt_file,
+    },
     sections::{
         Bounding, Group, GroupEnd, GroupStart, LineTransform, Pane, PaneEnd, PaneFlags, PaneInfo,
         PaneOrigin, PaneStart, PaneUsageFlags, PartScalingFlags, Parts, PartsData,
         PartsMaterialUsageFlags, PartsPaneBasicInfo, PartsProperty, TextAlignment,
-        TextHorizontalOrigin, TextOrigin, TextVerticalOrigin, Textbox, TextboxUsageFlags, Vec2,
-        Vec3, Window, WindowFrameMode,
+        TextHorizontalOrigin, TextOrigin, TextVerticalOrigin, Textbox, TextboxUsageFlags,
+        TextureList, Vec2, Vec3, Window, WindowFrameMode,
     },
 };
 use test_fs::TestDirectory;
@@ -38,11 +41,12 @@ fn patch_changes_only_selected_layout_fields() {
     create_bflyt_patch(&base, &modified, &patch_dir).unwrap();
     let manifest: serde_json::Value =
         serde_jsonc2::from_slice(&fs::read(patch_dir.join("bflyt-patch.json")).unwrap()).unwrap();
-    assert!(manifest.is_array());
-    assert_eq!(manifest.as_array().unwrap().len(), 1);
-    assert_eq!(manifest[0]["op"], "replace");
-    assert_eq!(manifest[0]["path"], "/sections/0/Layout/name");
-    assert_eq!(manifest[0]["value"], "Changed");
+    assert_eq!(manifest["schema_version"], 1);
+    assert!(manifest.get("upsert").is_none());
+    assert!(manifest.get("remove").is_none());
+    assert_eq!(manifest["patch"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["patch"][0]["path"], "/sections/0/Layout/name");
+    assert_eq!(manifest["patch"][0]["value"], "Changed");
 
     let mut other = serde_jsonc2::to_value(&original).unwrap();
     other["sections"][0]["Layout"]["height"] = 80.0.into();
@@ -82,7 +86,7 @@ fn patch_replaces_a_field_without_requiring_the_original_value() {
 }
 
 #[test]
-fn empty_patch_keeps_original_bytes_and_null_is_an_rfc6902_value() {
+fn empty_patch_keeps_original_bytes() {
     let workspace = TestDirectory::new("bflyt-patch-empty");
     let base = workspace.path().join("base.bflyt");
     let output = workspace.path().join("output.bflyt");
@@ -92,14 +96,13 @@ fn empty_patch_keeps_original_bytes_and_null_is_an_rfc6902_value() {
     patch_bflyt_file(&base, &patch_dir, &output).unwrap();
     assert_eq!(fs::read(output).unwrap(), BFLYT);
 
-    let patch: json_patch::Patch =
-        serde_jsonc2::from_str(r#"[{"op":"replace","path":"/x","value":null}]"#).unwrap();
-    let patch = serde_json::to_value(patch).unwrap();
-    assert!(patch[0]["value"].is_null());
+    let manifest: serde_jsonc2::Value =
+        serde_jsonc2::from_slice(&fs::read(patch_dir.join("bflyt-patch.json")).unwrap()).unwrap();
+    assert_eq!(manifest, serde_jsonc2::jsonc!({"schema_version": 1}));
 }
 
 #[test]
-fn patch_rejects_missing_remove_path_without_touching_output() {
+fn patch_rejects_missing_section_removal_without_touching_output() {
     let workspace = TestDirectory::new("bflyt-patch-remove");
     let base = workspace.path().join("base.bflyt");
     let output = workspace.path().join("output.bflyt");
@@ -108,7 +111,7 @@ fn patch_rejects_missing_remove_path_without_touching_output() {
     fs::create_dir(&patch_dir).unwrap();
     fs::write(
         patch_dir.join("bflyt-patch.json"),
-        r#"[{"op":"remove","path":"/sections/0/Layout/missing"}]"#,
+        r#"{"schema_version":1,"remove":[99]}"#,
     )
     .unwrap();
     fs::write(&output, b"sentinel").unwrap();
@@ -117,8 +120,8 @@ fn patch_rejects_missing_remove_path_without_touching_output() {
 }
 
 #[test]
-fn patch_accepts_all_rfc6902_operations() {
-    let workspace = TestDirectory::new("bflyt-rfc6902");
+fn patch_accepts_section_upsert_patch_and_order() {
+    let workspace = TestDirectory::new("bflyt-section-patch");
     let base = workspace.path().join("base.bflyt");
     let output = workspace.path().join("output.bflyt");
     let patch_dir = workspace.path().join("patch");
@@ -126,14 +129,17 @@ fn patch_accepts_all_rfc6902_operations() {
     fs::create_dir(&patch_dir).unwrap();
     let original: Bflyt = Cursor::new(BFLYT).read_le().unwrap();
     let section = serde_json::to_value(&original).unwrap()["sections"][0].clone();
-    let patch = serde_json::json!([
-        {"op":"test", "path":"/sections/0/Layout/name", "value":"Main"},
-        {"op":"add", "path":"/sections/1", "value":section},
-        {"op":"copy", "from":"/sections/0", "path":"/sections/2"},
-        {"op":"replace", "path":"/sections/2/Layout/name", "value":"New"},
-        {"op":"move", "from":"/sections/2", "path":"/sections/0"},
-        {"op":"remove", "path":"/sections/1"}
-    ]);
+    let mut added = section;
+    added["Layout"]["name"] = "New".into();
+    let patch = serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "upsert": [added],
+        "patch": [{"path": "/sections/0/Layout/name", "value": "Changed"}],
+        "final_section_order": [
+            {"source": "upsert", "index": 0},
+            {"source": "original", "index": 0}
+        ]
+    });
     fs::write(
         patch_dir.join("bflyt-patch.json"),
         serde_json::to_vec(&patch).unwrap(),
@@ -144,7 +150,425 @@ fn patch_accepts_all_rfc6902_operations() {
     let result = serde_json::to_value(result).unwrap();
     assert_eq!(result["sections"].as_array().unwrap().len(), 2);
     assert_eq!(result["sections"][0]["Layout"]["name"], "New");
-    assert_eq!(result["sections"][1]["Layout"]["name"], "Main");
+    assert_eq!(result["sections"][1]["Layout"]["name"], "Changed");
+}
+
+#[test]
+fn reordered_sections_only_need_final_order() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::Pane(Pane::new(pane("C"))),
+    ]);
+    let after = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("C"))),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+    ]);
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.upsert.is_empty());
+    assert!(manifest.patch.is_empty());
+    assert!(manifest.remove.is_empty());
+    assert_eq!(manifest.final_section_order.as_ref().unwrap().len(), 4);
+    let rebuilt = apply_bflyt_patch_document(&before, &manifest).unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(rebuilt).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn removed_sections_do_not_require_reordering() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+    ]);
+    let after = synthetic_bflyt(vec![Section::Pane(Pane::new(pane("A")))]);
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.upsert.is_empty());
+    assert!(manifest.patch.is_empty());
+    assert_eq!(manifest.remove.len(), 1);
+    assert_eq!(manifest.remove[0], 2);
+    assert!(manifest.final_section_order.is_none());
+    let rebuilt = apply_bflyt_patch_document(&before, &manifest).unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(rebuilt).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn reordered_children_are_applied_with_their_parent() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let after = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.upsert.is_empty());
+    assert!(manifest.remove.is_empty());
+    assert!(manifest.patch.is_empty());
+    assert_eq!(manifest.child_section_order.len(), 1);
+    assert_eq!(
+        manifest.child_section_order[0].path,
+        "/sections/1/Pane/children"
+    );
+    assert_eq!(manifest.child_section_order[0].indices, [1, 0]);
+    let rebuilt = apply_bflyt_patch_document(&before, &manifest).unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(rebuilt).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn reordered_and_edited_child_keeps_a_field_patch() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut changed = serde_jsonc2::to_value(&before).unwrap();
+    let children = changed["sections"][1]["Pane"]["children"]
+        .as_array_mut()
+        .unwrap();
+    children.swap(0, 1);
+    children[0]["Pane"]["pane"]["name"] = "B2".into();
+    let after: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.upsert.is_empty());
+    assert!(manifest.remove.is_empty());
+    assert_eq!(manifest.patch.len(), 1);
+    assert_eq!(
+        manifest.patch[0].path,
+        "/sections/1/Pane/children/1/Pane/pane/name"
+    );
+    assert_eq!(manifest.child_section_order.len(), 1);
+    assert_eq!(manifest.child_section_order[0].indices, [1, 0]);
+    let rebuilt = apply_bflyt_patch_document(&before, &manifest).unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(rebuilt).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn edited_child_does_not_replace_siblings() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut changed = serde_jsonc2::to_value(&before).unwrap();
+    changed["sections"][1]["Pane"]["children"][0]["Pane"]["pane"]["name"] = "A2".into();
+    let after: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert_eq!(manifest.patch.len(), 1);
+    assert_eq!(
+        manifest.patch[0].path,
+        "/sections/1/Pane/children/0/Pane/pane/name"
+    );
+    assert_eq!(
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn adding_first_child_preserves_other_parent_edits() {
+    let before = synthetic_bflyt(vec![Section::Pane(Pane::new(pane("Parent")))]);
+    let mut changed = serde_jsonc2::to_value(&before).unwrap();
+    let mut child = changed["sections"][1].clone();
+    child["Pane"]["pane"]["name"] = "Child".into();
+    changed["sections"][1]["Pane"]["children"] = serde_jsonc2::jsonc!([child]);
+    let after: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+
+    let mut alternate = serde_jsonc2::to_value(&before).unwrap();
+    alternate["sections"][1]["Pane"]["pane"]["alpha"] = 128.into();
+    let mut existing_child = alternate["sections"][1].clone();
+    existing_child["Pane"]["pane"]["name"] = "Existing".into();
+    alternate["sections"][1]["Pane"]["children"] = serde_jsonc2::jsonc!([existing_child]);
+    let alternate: Bflyt = serde_jsonc2::from_value(alternate).unwrap();
+    let result = apply_bflyt_patch_document(&alternate, &manifest).unwrap();
+    let result = serde_jsonc2::to_value(result).unwrap();
+    assert_eq!(result["sections"][1]["Pane"]["pane"]["alpha"], 128);
+    assert_eq!(
+        result["sections"][1]["Pane"]["children"][0]["Pane"]["pane"]["name"],
+        "Existing"
+    );
+    assert_eq!(
+        result["sections"][1]["Pane"]["children"][1]["Pane"]["pane"]["name"],
+        "Child"
+    );
+}
+
+#[test]
+fn inserted_and_reordered_children_reuse_original_values() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut changed = serde_jsonc2::to_value(&before).unwrap();
+    let children = changed["sections"][1]["Pane"]["children"]
+        .as_array_mut()
+        .unwrap();
+    children.swap(0, 1);
+    let mut added = children[0].clone();
+    added["Pane"]["pane"]["name"] = "C".into();
+    children.insert(1, added);
+    let after: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.array_edits.is_empty());
+    assert_eq!(manifest.pane_additions.len(), 1);
+    assert_eq!(manifest.pane_additions[0].parent, "Parent");
+    assert_eq!(manifest.pane_additions[0].before.as_deref(), Some("A"));
+    assert_eq!(manifest.child_section_order[0].indices, [1, 0]);
+    assert!(manifest.patch.is_empty());
+    assert_eq!(
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn appended_resources_keep_existing_indices() {
+    let before = synthetic_bflyt(vec![Section::TextureList(TextureList::new(vec![
+        "alpha".into(),
+        "beta".into(),
+    ]))]);
+    let after = synthetic_bflyt(vec![Section::TextureList(TextureList::new(vec![
+        "alpha".into(),
+        "beta".into(),
+        "hud".into(),
+    ]))]);
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(manifest.array_edits.is_empty());
+    assert_eq!(manifest.append.len(), 1);
+    assert_eq!(manifest.append[0].path, "/sections/1/TextureList/filenames");
+    assert_eq!(manifest.append[0].values, [serde_jsonc2::jsonc!("hud")]);
+    assert_eq!(
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn nested_append_precedes_parent_reordering() {
+    let property = |name: &str| PartsProperty {
+        name: name.to_owned(),
+        usage_flags: TextboxUsageFlags::default(),
+        basic_usage_flags: PaneUsageFlags::default(),
+        material_usage_flags: PartsMaterialUsageFlags::default(),
+        user_data_type: 0,
+        pane_override: None,
+        user_data_override: None,
+        is_user_data_sentinel: false,
+        pane_basic_info: None,
+    };
+    let part = |name: &str| {
+        Section::Parts(Parts::new(
+            pane(name),
+            Vec2 { x: 1.0, y: 1.0 },
+            vec![property(name)],
+            PartsData {
+                part_name: name.to_owned(),
+            },
+        ))
+    };
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        part("A"),
+        part("B"),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut extra = serde_jsonc2::to_value(&before).unwrap()["sections"][1]["Pane"]["children"][0]
+        ["Parts"]["properties"][0]
+        .clone();
+    extra["name"] = "extra".into();
+    let manifest = serde_jsonc2::from_value(serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "append": [{"path": "/sections/1/Pane/children/0/Parts/properties", "values": [extra]}],
+        "child_section_order": [{"path": "/sections/1/Pane/children", "indices": [1, 0]}]
+    }))
+    .unwrap();
+    let result =
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap();
+    let children = result["sections"][1]["Pane"]["children"]
+        .as_array()
+        .unwrap();
+    assert_eq!(children[0]["Parts"]["pane"]["name"], "B");
+    assert_eq!(
+        children[0]["Parts"]["properties"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(children[1]["Parts"]["pane"]["name"], "A");
+    assert_eq!(
+        children[1]["Parts"]["properties"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn pane_addition_uses_parent_and_sibling_name() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut added =
+        serde_jsonc2::to_value(&before).unwrap()["sections"][1]["Pane"]["children"][0].clone();
+    added["Pane"]["pane"]["name"] = "C".into();
+    let manifest = serde_jsonc2::from_value(serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "pane_additions": [{"parent": "Parent", "after": "A", "value": added}]
+    }))
+    .unwrap();
+    let result =
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap();
+    let children = result["sections"][1]["Pane"]["children"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        children
+            .iter()
+            .map(|child| child["Pane"]["pane"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["A", "C", "B"]
+    );
+}
+
+#[test]
+fn pane_addition_rejects_unknown_anchor() {
+    let before = synthetic_bflyt(vec![Section::Pane(Pane::new(pane("Parent")))]);
+    let added = serde_jsonc2::to_value(&before).unwrap()["sections"][1].clone();
+    let manifest = serde_jsonc2::from_value(serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "pane_additions": [{"parent": "Parent", "before": "missing", "value": added}]
+    }))
+    .unwrap();
+    assert!(apply_bflyt_patch_document(&before, &manifest).is_err());
+}
+
+#[test]
+fn pane_addition_creates_children_when_parent_has_none() {
+    let before = synthetic_bflyt(vec![Section::Pane(Pane::new(pane("Parent")))]);
+    let added = serde_jsonc2::to_value(&before).unwrap()["sections"][1].clone();
+    let manifest = serde_jsonc2::from_value(serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "pane_additions": [{"parent": "Parent", "value": added}]
+    }))
+    .unwrap();
+    let result = apply_bflyt_patch_document(&before, &manifest).unwrap();
+    assert_eq!(
+        serde_jsonc2::to_value(&result).unwrap()["sections"][1]["Pane"]["children"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn generated_pane_addition_clones_repeated_children() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Root"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("Existing"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let mut changed = serde_jsonc2::to_value(&before).unwrap();
+    let children = changed["sections"][1]["Pane"]["children"]
+        .as_array_mut()
+        .unwrap();
+    let mut group = children[0].clone();
+    group["Pane"]["pane"]["name"] = "Group".into();
+    let mut first = children[0].clone();
+    first["Pane"]["pane"]["name"] = "A".into();
+    let mut second = first.clone();
+    second["Pane"]["pane"]["name"] = "B".into();
+    group["Pane"]["children"] = serde_jsonc2::jsonc!([first, second]);
+    children.push(group);
+    let after: Bflyt = serde_jsonc2::from_value(changed).unwrap();
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert!(
+        manifest
+            .pane_additions
+            .iter()
+            .any(|entry| entry.clone.as_deref() == Some("A"))
+    );
+    assert_eq!(
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn reordered_texture_names_use_original_array_entries() {
+    let before = synthetic_bflyt(vec![Section::TextureList(TextureList::new(vec![
+        "alpha".into(),
+        "beta".into(),
+        "gamma".into(),
+    ]))]);
+    let after = synthetic_bflyt(vec![Section::TextureList(TextureList::new(vec![
+        "gamma".into(),
+        "alpha".into(),
+        "beta2".into(),
+    ]))]);
+    let manifest = create_bflyt_patch_document(&before, &after).unwrap();
+    assert_eq!(manifest.patch.len(), 1);
+    assert_eq!(
+        manifest.patch[0].path,
+        "/sections/1/TextureList/filenames/1"
+    );
+    assert_eq!(manifest.array_edits.len(), 1);
+    assert_eq!(
+        manifest.array_edits[0].path,
+        "/sections/1/TextureList/filenames"
+    );
+    assert_eq!(
+        serde_jsonc2::to_value(apply_bflyt_patch_document(&before, &manifest).unwrap()).unwrap(),
+        serde_jsonc2::to_value(after).unwrap()
+    );
+}
+
+#[test]
+fn invalid_child_order_is_rejected() {
+    let before = synthetic_bflyt(vec![
+        Section::Pane(Pane::new(pane("Parent"))),
+        Section::PaneStart(PaneStart::new()),
+        Section::Pane(Pane::new(pane("A"))),
+        Section::Pane(Pane::new(pane("B"))),
+        Section::PaneEnd(PaneEnd::new()),
+    ]);
+    let manifest = serde_jsonc2::from_value(serde_jsonc2::jsonc!({
+        "schema_version": 1,
+        "child_section_order": [{
+            "path": "/sections/1/Pane/children",
+            "indices": [0, 0]
+        }]
+    }))
+    .unwrap();
+    assert!(apply_bflyt_patch_document(&before, &manifest).is_err());
 }
 
 #[test]

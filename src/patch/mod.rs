@@ -24,7 +24,7 @@ use crate::{
     bflan::Bflan,
     bflyt::{
         Bflyt,
-        patch::{apply_bflyt_patch_document, create_bflyt_patch_document},
+        patch::{BflytPatchManifest, apply_bflyt_patch_document, create_bflyt_patch_document},
     },
     bntx::{
         Bntx, ChannelMode,
@@ -608,10 +608,17 @@ pub fn patch_archive(
                     .map_err(|error| invalid_data(format!("{context}: invalid BFLYT: {error}")))?;
                 let path = directory.join("bflyt-patch.json");
                 let source = format!("{}/bflyt-patch.json", entry.source);
-                let patch: json_patch::Patch =
-                    serde_json::from_slice(&read_source(&root, &source, &context)?)
+                let patch: BflytPatchManifest =
+                    serde_jsonc2::from_slice(&read_source(&root, &source, &context)?)
                         .map_err(|error| invalid_data(format!("{}: {error}", path.display())))?;
-                if patch.0.is_empty() {
+                if patch.schema_version != 1 {
+                    return Err(invalid_data(format!(
+                        "{}: unsupported BFLYT patch schema version {}",
+                        path.display(),
+                        patch.schema_version
+                    )));
+                }
+                if patch.is_empty() {
                     original_data.clone()
                 } else {
                     let result = apply_bflyt_patch_document(&layout, &patch)?;

@@ -126,6 +126,32 @@ Convert edited JSON back to BFLYT:
 cargo run -- bflyt from-json layout.json rebuilt-layout.bflyt
 ```
 
+Generate and apply a layout patch:
+
+```sh
+cargo run -- bflyt create-patch original.bflyt modified.bflyt delta
+cargo run -- bflyt patch original.bflyt delta updated.bflyt
+```
+
+`bflyt-patch.json` uses `append` for values added to the end of an array, such as texture names or materials. `pane_additions` places a pane inside a named parent. Omit `before` and `after` to append it as the last child, or give one sibling name to control its draw order. Parent and anchor names must each identify exactly one pane. For example:
+
+```json
+{
+  "schema_version": 1,
+  "append": [{"path": "/sections/2/TextureList/filenames", "values": ["hud"]}],
+  "pane_additions": [{
+    "parent": "RootPane",
+    "before": "status_R",
+    "clone": "status_R",
+    "patch": [{"path": "/Pane/pane/name", "value": "NewPane"}]
+  }]
+}
+```
+
+Use `value` instead of `clone` when the new pane has no suitable source. Clone patch paths start at the cloned pane. Clones can refer to panes added earlier in the same patch. The generator uses this form for repeated new panes.
+
+`upsert` adds whole top-level sections, `patch` changes fields by JSON pointer, and `remove` deletes original top-level sections by index. Generated `final_section_order` and `child_section_order` record reordering. `array_edits` handles arrays that cannot be expressed as append-only additions. Original indices refer to the original layout; upsert indices refer to the `upsert` list.
+
 ### BFLAN animations
 
 Convert a BFLAN file to editable JSON and back:

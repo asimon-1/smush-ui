@@ -92,7 +92,7 @@ enum BflytCommand {
     FromJson { input: PathBuf, output: PathBuf },
     /// Apply selective changes from a BFLYT patch directory.
     #[command(
-        after_help = "Example:\n  smush-ui bflyt patch original.bflyt delta updated.bflyt\n\nThe directory contains bflyt-patch.json as an RFC 6902 JSON Patch array."
+        after_help = "Example:\n  smush-ui bflyt patch original.bflyt delta updated.bflyt\n\nThe directory contains bflyt-patch.json with upsert, patch, remove, and optional section order entries."
     )]
     Patch {
         input: PathBuf,
@@ -101,7 +101,7 @@ enum BflytCommand {
     },
     /// Generate a selective patch from two BFLYT layouts.
     #[command(
-        after_help = "Example:\n  smush-ui bflyt create-patch original.bflyt modified.bflyt delta\n\nWrites delta/bflyt-patch.json as an RFC 6902 JSON Patch array."
+        after_help = "Example:\n  smush-ui bflyt create-patch original.bflyt modified.bflyt delta\n\nWrites delta/bflyt-patch.json with upsert, patch, remove, and optional section order entries."
     )]
     CreatePatch {
         base: PathBuf,
